@@ -1,0 +1,10 @@
+[Unit]
+Description=Local photo console
+After=network.target
+[Service]
+User=an5admin
+WorkingDirectory=/opt/an5-admin
+ExecStart=/opt/an5w3r-share/.venv/bin/python -m uvicorn localadmin:app --host 127.0.0.1 --port 18891 --no-proxy-headers --no-access-log
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

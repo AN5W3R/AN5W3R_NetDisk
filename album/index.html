@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>拾光 · AN5W3R</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui;background:light-dark(#f7f7f2,#161b20);color:light-dark(#192c2b,#eff4f1);color-scheme:light dark}main{max-width:1380px;margin:auto;padding:18px}
+button,input,select,a{font:inherit;color:inherit;text-decoration:none;background:#84999320;border:0;border-radius:12px;padding:10px;cursor:pointer;min-width:0}
+button:hover,a:hover{background:#56bca644}header,nav,section{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}strong{font-size:21px}small{opacity:.7;font-size:12px}b{color:#16a387}nav{margin:24px 0 16px}input{flex:1;min-width:125px}section{margin-bottom:16px}article{display:grid;gap:10px}figure{margin:0;min-width:0;position:relative}figure button{display:block;text-align:left;width:100%;padding:0;background:none}figure a{position:absolute;top:5px;right:5px;background:#102425ab;color:white;padding:5px 9px}
+.tile{display:grid;place-items:center;background:#94aaa633;border-radius:14px;overflow:hidden;font-size:30px}.tile img{width:100%;height:100%;object-fit:cover;min-height:0}label{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin:5px 0;cursor:pointer}.list button{display:grid;grid-template-columns:58px 1fr;gap:12px;align-items:center;padding-right:40px}.list a{top:10px;background:#587a70}.wall{display:block;column-gap:10px}.wall figure{break-inside:avoid;margin-bottom:15px}.wall img{height:auto}
+aside{position:fixed;inset:0;background:#101316;color:white;display:flex;flex-direction:column;z-index:2;padding:12px;overflow:hidden}aside header{flex-wrap:nowrap}aside header,aside section{z-index:3;background:#101316}aside section{justify-content:center;margin:10px 0}aside img{width:100%;height:100%;object-fit:contain;touch-action:none}footer{text-align:center;padding:44px 0} [v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+<header><strong><b>◩</b> 拾光　<small>AN5W3R / 只读</small></strong><button @click="theme">{{themes[shade]}}</button></header>
+<nav><button @click="go(0)">我的共享</button><button v-for="(part,index) in trail" @click="go(index+1)">› {{part.name}}</button><button v-if="!trail.length" @click="kind='recent';reset()">最近添加</button></nav>
+<section><input type=search v-model="query" @input="search" placeholder="搜索文件名"><select v-model="kind" @change="reset"><option value="">全部</option><option value="photo">图片</option><option value="file">其他文件</option><option v-if="!trail.length" value="recent">最近图片</option></select><select v-model="sort" @change="reset"><option value="name">名称</option><option value="time">最新</option><option value="size">大小</option></select></section>
+<section><small>{{total}} 项</small><span style="flex:1"></span><select v-model="layout" @change="measure"><option value="grid">网格</option><option value="wall">瀑布流</option><option value="list">列表</option></select><button @click="scale=scale===115?170:scale===170?245:115;measure()">缩放</button><button @click="reset">刷新</button></section>
+<div ref="grid" :style="{paddingTop:skip/cols*row+'px',paddingBottom:Math.ceil(Math.max(0,items.length-skip-shown.length)/cols)*row+'px'}">
+<article :class="layout" :style="{gridTemplateColumns:'repeat('+cols+',1fr)',columnCount:cols}">
+<figure v-for="entry in shown" :key="entry.id">
+<button @click="openItem(entry)"><div class="tile" :style="{height:layout==='wall'&&entry.kind==='photo'?'auto':(row-(layout==='list'?10:60))+'px'}">
+<img v-if="entry.kind==='photo'||entry.cover" loading="lazy" :src="'/share/thumb/'+(entry.cover||entry.id)+'?v='+entry.time" alt="预览不可用"><span v-else>{{icon[entry.kind]}}</span></div>
+<div style="min-width:0"><label>{{entry.kind==='link'?'↗ ':''}}{{entry.name}}</label><small>{{details(entry)}}</small></div></button>
+<a v-if="entry.download&&['photo','file'].includes(entry.kind)" :href="file(entry)+'?download=1'" title="下载">↓</a></figure></article></div>
+<footer>{{message|| (busy?'正在加载…':total?'已载入 '+items.length+' 项':'这里暂时没有内容')}} <button v-if="items.length<total" @click="more">加载更多</button></footer>
+<aside v-if="current">
+<header><button @click="close">✕</button><label>{{current.name}}</label><button @click="play">{{timer?'暂停':'播放'}}</button></header>
+<div style="flex:1;min-height:0"><img :src="raw&&!current.raw?file(current):'/share/preview/'+current.id+(raw?'?hd=1':'')" :style="{transform:'translate('+dx+'px,'+dy+'px) scale('+zoom+')'}" @touchstart="start" @touchmove.prevent="move" @touchend="end" @dblclick="zoom=zoom===1?2:1;dx=dy=0" alt="无法预览，请下载原图"></div>
+<center><small>{{details(current)}} · {{pos+1}} / {{total}}</small></center>
+<section><button @click="step(-1)">‹</button><button v-if="current.download" @click="raw=!raw">{{raw?'预览':current.raw?'高清':'原图'}}</button><a v-if="current.download" :href="file(current)+'?download=1'">下载</a><button @click="info">信息</button><button @click="step(1)">›</button></section></aside>
+</main>
+<script src="/share/vue.js"></script><script>
+Vue.createApp({
+data:()=>({items:[],trail:[],kind:'',query:'',sort:'name',layout:'grid',scale:170,cols:2,row:200,skip:0,limit:60,busy:false,total:0,message:'',seq:0,pos:-1,raw:false,zoom:1,dx:0,dy:0,timer:null,shade:0,themes:['自动','浅色','深色'],icon:{dir:'📁',file:'📄',link:'↗',offline:'⊘'}}),
+computed:{shown(){return this.items.slice(this.skip,this.skip+this.limit)},current(){return this.items[this.pos]}},
+methods:{
+theme(){this.shade=(this.shade+1)%3;document.body.style.colorScheme=['light dark','light','dark'][this.shade]},
+file(entry){return '/share/files/'+entry.id},
+details(entry){return ({offline:'目标不可用',dir:'文件夹',link:'文件夹快捷方式'})[entry.kind]||((entry.size/1024).toFixed(0)+' KB · '+new Date(entry.time).toLocaleDateString())},
+measure(){this.$nextTick(()=>{let width=this.$refs.grid.clientWidth;this.cols=this.layout==='list'?1:Math.max(1,Math.floor((width+10)/this.scale));this.row=this.layout==='list'?68:Math.floor((width+10)/this.cols)+50;this.scroll()})},
+scroll(){let rect=this.$refs.grid.getBoundingClientRect();this.skip=Math.max(0,Math.floor(-rect.top/this.row)-5)*this.cols;this.limit=(Math.ceil(innerHeight/this.row)+12)*this.cols;if(rect.bottom<innerHeight+400&&this.items.length<this.total)this.more()},
+search(){clearTimeout(this.wait);this.wait=setTimeout(()=>this.reset(),250)},
+async reset(){this.seq++;this.busy=false;this.total=0;this.items=[];scrollTo(0,0);await this.more()},
+async more(){if(this.busy)return;let seq=this.seq;this.busy=true;try{
+let response=await fetch('/share/api/list?'+new URLSearchParams({parent:this.trail.at(-1)?.id||'',offset:this.items.length,sort:this.sort,q:this.query,kind:this.kind}))
+if(!response.ok)throw Error()
+let data=await response.json();if(seq!==this.seq)return
+this.items.push(...data.items);this.total=data.total;this.message=data.ready?'':'正在索引…';if(!data.ready)setTimeout(()=>{if(seq===this.seq)this.reset()},1800)
+this.measure()
+}catch{this.message='目录不可用，请返回首页或刷新'}finally{if(seq===this.seq)this.busy=false}},
+async go(depth){let saved=this.trail[depth];this.trail.length=depth;this.kind=saved?.kind||'';this.query=saved?.query||'';await this.reset();if(saved){while(this.items.length<Math.min(saved.count,this.total)&&!this.busy&&!this.message)await this.more();await this.$nextTick();scrollTo(0,saved.top)}},
+openItem(entry){if(entry.kind==='photo')return this.show(this.items.indexOf(entry))
+if(entry.kind==='file')return !entry.download?alert("仅允许图片预览"):window.open(this.file(entry),'_blank','noopener')
+if(entry.kind==='offline')return
+let id=entry.target||entry.id;if(this.trail.some(part=>part.id===id))return alert('该目录已在当前路径中')
+this.trail.push({name:entry.name,id,top:scrollY,count:this.items.length,kind:this.kind,query:this.query});this.go(this.trail.length)},
+show(index){this.pos=index;this.raw=false;this.zoom=1;this.dx=this.dy=0;document.body.style.overflow='hidden';for(let next of [index-1,index+1])if(this.items[next]?.kind==='photo')new Image().src='/share/preview/'+this.items[next].id},
+async step(dir){for(let index=this.pos+dir;index>=0&&index<this.total;index+=dir){if(index>=this.items.length)await this.more();if(!this.items[index])break;if(this.items[index].kind==='photo')return this.show(index)}if(this.timer)this.play()},
+play(){if(this.timer){clearInterval(this.timer);this.timer=null}else this.timer=setInterval(()=>this.step(1),4000)},
+close(){if(this.timer)this.play();this.pos=-1;document.body.style.overflow=''},
+async info(){let entry=this.current;if(entry.raw||!entry.download){let data=await (await fetch('/share/api/info/'+entry.id)).json();return alert(entry.name+'\n'+(data.details||this.details(entry)))}let pic=new Image();pic.onload=()=>alert(this.current.name+' · '+pic.width+' × '+pic.height);pic.onerror=()=>alert(this.details(this.current));pic.src=this.file(this.current)},
+distance(points){return Math.hypot(points[0].clientX-points[1].clientX,points[0].clientY-points[1].clientY)},
+start(event){let points=event.touches;this.gesture=[points[0].clientX,points[0].clientY,this.dx,this.dy,points.length===2?this.distance(points):0,this.zoom]},
+move(event){let points=event.touches,[left,top,ox,oy,dist,scale]=this.gesture;if(points.length===2&&dist)this.zoom=Math.max(1,Math.min(6,scale*this.distance(points)/dist));else if(this.zoom>1){this.dx=ox+points[0].clientX-left;this.dy=oy+points[0].clientY-top}},
+end(event){if(this.zoom===1){this.dx=this.dy=0;let delta=event.changedTouches[0].clientX-this.gesture[0];if(!this.gesture[4]&&Math.abs(delta)>55)this.step(delta<0?1:-1)}}
+},mounted(){this.measure();this.reset();window.onscroll=this.scroll;window.onresize=this.measure;window.onkeydown=event=>{if(this.current){if(event.key==='Escape')this.close();if(event.key==='ArrowRight')this.step(1);if(event.key==='ArrowLeft')this.step(-1)}}}
+}).mount('#app')
+</script></html>

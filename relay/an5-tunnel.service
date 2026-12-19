@@ -1,0 +1,12 @@
+[Unit]
+Description=Album relay
+After=network-online.target an5-gate.service
+Requires=an5-gate.service
+[Service]
+DynamicUser=yes
+LoadCredential=config:/opt/an5-relay/frpc.toml
+ExecStart=/opt/an5-relay/frpc -c ${CREDENTIALS_DIRECTORY}/config
+Restart=always
+RestartSec=15
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Album login
+After=an5-share.service
+[Service]
+DynamicUser=yes
+EnvironmentFile=/opt/an5-relay/account
+WorkingDirectory=/opt/an5-relay
+ExecStart=/opt/an5w3r-share/.venv/bin/python -m uvicorn gateway:app --host 127.0.0.1 --port 18888 --no-access-log --no-proxy-headers
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

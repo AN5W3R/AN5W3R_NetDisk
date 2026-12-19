@@ -1,0 +1,93 @@
+<!DOCTYPE html><html lang="zh"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾光 · 本地管理</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#eff3ef;color:#173d36;font:16px system-ui;max-width:940px;padding:20px}
+header,nav,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between;margin:18px 0}
+h1{font-size:26px;margin:4px 0}h2{font-size:18px;margin:0 0 15px}small,p{color:#59706b;font-size:14px}
+section{padding:20px;background:white;border-radius:20px;margin-bottom:16px}
+button,input,select{font:inherit;padding:11px;border-radius:10px;border:1px solid #dae4de;background:white;color:inherit;max-width:100%}
+input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
+.primary{background:#126950;color:white}.danger{color:#ae392e}button:hover{box-shadow:0 0 0 2px #90bea8}
+.line{padding:12px 0;border-top:1px solid #edf2ef;overflow-wrap:anywhere}.line span{flex:1;min-width:100px}.line select{width:144px;margin:0}
+#message{color:#9b4029;position:sticky;top:0;background:#eff3ef}
+#states{margin:0 0 16px;font-size:14px;line-height:2}.columns{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.columns div{min-width:0}
+</style>
+<header><div><small>AN5W3R / 本地管理</small><h1>拾光相册</h1></div><nav id="toolbar"><button id="refresh">刷新</button></nav></header>
+<p role="status" id="message"></p>
+<main id="dashboard">
+<section><h2>服务状态</h2><div id="states"></div><nav id="actions"></nav></section>
+<div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="Windows 路径，例如 E:\share" required><button>添加目录</button></form></section></div>
+<section><h2>公网用户</h2><select id="users"></select><form id="editor">
+<label>用户名<input id="username" required maxlength=40 autocomplete=off></label>
+<label>新密码<input id="pw" type="password" minlength=6 maxlength=128 placeholder="编辑时留空保留密码" autocomplete="new-password"></label>
+<label>确认密码<input id="repeat" type=password autocomplete="new-password"></label>
+<div id="rules"></div><p>仅预览仍可保存预览图。保存后公网用户需重新登录。</p>
+<nav><button class="primary">保存用户</button><button type=button class="danger" id="removeUser">删除用户</button></nav>
+</form></section></div></main>
+<script>
+const el=id=>document.getElementById(id)
+let data,busy=false
+async function api(action,extra={}){
+ const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,...extra})})
+ if(!response.ok)throw Error('操作失败，请检查目录路径、用户名和密码，刷新后重试。')
+ return response.json()
+}
+function node(type,text,parent){
+ const child=document.createElement(type);child.textContent=text;parent.append(child);return child
+}
+function line(parent,name){
+ const row=node('div','',el(parent));row.className='line';node('span',name,row);return row
+}
+function edit(){
+ const current=data.users[el('users').selectedIndex]
+ el('username').value=current?.name||''
+ el('pw').required=!current
+ el('pw').value=el('repeat').value=''
+ el('removeUser').hidden=!current||data.users.length<2
+ el('rules').replaceChildren()
+ for(const path of data.folders){
+ const choice=node('select','',line('rules',path))
+ for(const title of ['隐藏','仅预览图片','预览和下载'])choice.add(new Option(title))
+ choice.selectedIndex=current?(current.grants===null?2:current.grants[path]||0):0
+ }
+}
+function render(){
+ el('states').textContent=data.states.map((state,index)=>['网页','相册','公网认证','隧道'][index]+(state==='active'?' · 运行中':' · 未运行')).join('　')
+ el('folders').replaceChildren()
+ for(const previous of data.folders){
+ const row=line('folders',previous)
+ node('button','更换',row).onclick=()=>{const folder=prompt('输入新的 Windows 文件夹路径',previous);if(folder&&folder!==previous)run('replace',{previous,folder})}
+ node('button','移除',row).onclick=()=>run('remove',{previous})
+ }
+ el('users').replaceChildren()
+ for(const record of data.users)el('users').add(new Option(record.name))
+ el('users').add(new Option('＋ 新增用户'))
+ edit()
+}
+async function run(action,extra={}){
+ if(busy)return
+ if(['delete','remove','replace','append','stop','clear'].includes(action)&&!confirm('确认执行此操作？可能中断当前访问。'))return
+ busy=true;el('message').textContent='处理中…'
+ try{
+ if(action!=='status')await api(action,extra)
+ data=await api('status');render()
+ el('message').textContent=action==='status'?'':'操作完成'
+ }catch(error){el('message').textContent=error.message}finally{busy=false}
+}
+el('refresh').onclick=()=>run('status')
+el('append').onsubmit=event=>{event.preventDefault();run('append',{folder:el('folder').value})}
+el('users').onchange=edit
+function save(remove){
+ const old=data.users[el('users').selectedIndex]?.name||''
+ const password=el('pw').value
+ if(!remove&&password!==el('repeat').value){el('message').textContent='两次输入的密码不一致';return}
+ const selects=el('rules').querySelectorAll('select')
+ const grants=Object.fromEntries(data.folders.map((folder,index)=>[folder,selects[index].selectedIndex]))
+ run(remove?'delete':old?'edit':'add',{account:{old,password,name:el('username').value,grants}})
+}
+el('editor').onsubmit=event=>{event.preventDefault();save(false)}
+el('removeUser').onclick=()=>save(true)
+for(const [action,title] of Object.entries({start:'启动相册',stop:'停止相册',restart:'刷新索引',clear:'清理缓存'}))node('button',title,el('actions')).onclick=()=>run(action)
+run('status')
+</script></html>
