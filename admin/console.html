@@ -17,7 +17,8 @@ input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
 <p role="status" id="message"></p>
 <main id="dashboard">
 <section><h2>服务状态</h2><div id="states"></div><nav id="actions"></nav></section>
-<div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="绝对路径，例如 E:\share 或 /data/photos" required><button>添加目录</button></form></section></div>
+<div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="绝对路径，例如 E:\share 或 /data/photos" required><button>添加目录</button></form></section>
+<section><h2>快捷方式授权目录</h2><p>填写 .lnk 指向的文件夹。首页不展示，局域网可浏览和下载。公网需单独授权。</p><div id="shortcuts"></div><form id="authorize"><input id="destination" placeholder="目标文件夹绝对路径" required><button>授权目录</button></form></section></div>
 <section><h2>公网用户</h2><select id="users"></select><form id="editor">
 <label>用户名<input id="username" required maxlength=40 autocomplete=off></label>
 <label>新密码<input id="pw" type="password" minlength=6 maxlength=128 placeholder="编辑时留空保留密码" autocomplete="new-password"></label>
@@ -29,7 +30,7 @@ input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
 const el=id=>document.getElementById(id)
 let data,busy=false
 async function api(action,extra={}){
- const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,...extra})})
+ const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,shortcuts:data?.shortcuts,...extra})})
  if(!response.ok)throw Error('操作失败，请检查目录路径、用户名和密码，刷新后重试。')
  return response.json()
 }
@@ -46,8 +47,8 @@ function edit(){
  el('pw').value=el('repeat').value=''
  el('removeUser').hidden=!current||data.users.length<2
  el('rules').replaceChildren()
- for(const path of data.folders){
- const choice=node('select','',line('rules',path))
+ for(const path of data.folders.concat(data.shortcuts)){
+ const choice=node('select','',line('rules',data.shortcuts.includes(path)?'快捷方式 · '+path:path))
  for(const title of ['隐藏','仅预览图片','预览和下载'])choice.add(new Option(title))
  choice.selectedIndex=current?(current.grants===null?2:current.grants[path]||0):0
  }
@@ -62,13 +63,18 @@ function render(){
  node('button','移除',row).onclick=()=>run('remove',{previous})
  }
  el('users').replaceChildren()
+ el('shortcuts').replaceChildren()
+ for(const previous of data.shortcuts){
+ const row=line('shortcuts',previous)
+ node('button','撤销授权',row).onclick=()=>run('revoke',{previous})
+ }
  for(const record of data.users)el('users').add(new Option(record.name))
  el('users').add(new Option('＋ 新增用户'))
  edit()
 }
 async function run(action,extra={}){
  if(busy)return
- if(['delete','remove','replace','append','stop','clear'].includes(action)&&!confirm('确认执行此操作？可能中断当前访问。'))return
+ if(['delete','remove','replace','append','stop','clear','authorize','revoke'].includes(action)&&!confirm('确认执行此操作？可能中断当前访问。'))return
  busy=true;el('message').textContent='处理中…'
  try{
  if(action!=='status')await api(action,extra)
@@ -77,6 +83,7 @@ async function run(action,extra={}){
  }catch(error){el('message').textContent=error.message}finally{busy=false}
 }
 el('refresh').onclick=()=>run('status')
+el('authorize').onsubmit=event=>{event.preventDefault();run('authorize',{folder:el('destination').value})}
 el('append').onsubmit=event=>{event.preventDefault();run('append',{folder:el('folder').value})}
 el('users').onchange=edit
 function save(remove){
@@ -84,7 +91,7 @@ function save(remove){
  const password=el('pw').value
  if(!remove&&password!==el('repeat').value){el('message').textContent='两次输入的密码不一致';return}
  const selects=el('rules').querySelectorAll('select')
- const grants=Object.fromEntries(data.folders.map((folder,index)=>[folder,selects[index].selectedIndex]))
+ const grants=Object.fromEntries(data.folders.concat(data.shortcuts).map((folder,index)=>[folder,selects[index].selectedIndex]))
  run(remove?'delete':old?'edit':'add',{account:{old,password,name:el('username').value,grants}})
 }
 el('editor').onsubmit=event=>{event.preventDefault();save(false)}

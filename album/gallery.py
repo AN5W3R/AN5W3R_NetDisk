@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.parse import quote
 from contextlib import asynccontextmanager, closing
 import httpx, pylnk3, pillow_heif
-from core.runtime import home as state, cfg, binary, mount, roots as load_roots
+from core.runtime import home as state, cfg, binary, mount, roots as load_roots, read
 import socket
 from album.rawview import formats, source_image, metadata
 from PIL import Image, ImageOps
@@ -13,6 +13,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import Request
 
 pillow_heif.register_heif_opener()
+Image.MAX_IMAGE_PIXELS=150_000_000
 warnings.simplefilter('error', Image.DecompressionBombWarning)
 base = Path(__file__).parent.resolve()
 
@@ -224,6 +225,11 @@ def listing(parent:str='',q:str='',sort:str='name',kind:str='',offset:int=0,requ
         params.append(q)
     with closing(db()) as conn:
         conn.create_function('level',1,access)
+        if not parent:
+            hidden=tuple(map(mount,read('shortcuts',[])))
+            if hidden:
+                conn.create_function('hidden',1,lambda path:any(Path(path).is_relative_to(root) for root in hidden))
+                where+=' and not hidden(path)'
         where+=" and level(path)>0 and (kind!='link' or exists(select 1 from entries dest where dest.id=entries.target and level(dest.path)>0))"
         total=conn.execute('select count(*) from entries where '+where,params).fetchone()[0]
         rows=conn.execute("select id,name,kind,size,mtime/1000000 as time,target from entries where "+where+" order by kind in ('dir','link') desc,"+order+",id limit ? offset ?",params+[cfg["page"],max(offset,0)])
@@ -258,6 +264,8 @@ def image(item:str,request:Request):
         if not target.exists():
             try:
                 with source_image(path,width) as source:
+                    if source.format=='JPEG':
+                        source.draft(None,(width,width))
                     source.thumbnail((width,width))
                     with tempfile.TemporaryDirectory(dir=cache) as folder:
                         temp=Path(folder)/'frame'

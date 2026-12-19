@@ -19,6 +19,8 @@ async def check(directory):
     image=folder/'中文.jpg'
     Image.new('RGB',(400,600)).save(image)
     from album import gallery
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+    gallery.app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
     from relay import gateway,accounts
     import install
     install.fetch('dufs')
@@ -35,7 +37,10 @@ async def check(directory):
                 write('users',users)
                 login=await client.post('/login',data={'user':'test','password':'test123'})
                 assert login.status_code==303
+                script=await client.get('/share/vue.js')
+                assert script.status_code==200 and 'javascript' in script.headers['content-type']
                 result=await client.get('/share/api/list?q=.jpg')
+                assert result.status_code==200,(result.status_code,result.text[:100])
                 assert result.json()['total']==int(level>0)
                 item=gallery.key(image)
                 assert (await client.get('/share/preview/'+item)).is_success==(level>0)
@@ -43,6 +48,27 @@ async def check(directory):
                 await client.get('/logout')
                 assert (await client.get('/share/files/'+item)).status_code==401
         print('Public access levels passed')
+        from admin.localadmin import dispatch
+        from unittest.mock import patch
+        destination=directory/'exports'
+        destination.mkdir()
+        (destination/'output.jpg').write_bytes(image.read_bytes())
+        (folder/'exports.lnk').touch()
+        dispatch(dict(action='authorize',folders=[path],shortcuts=[],folder=str(destination)))
+        with patch.object(gallery.pylnk3,'parse') as parse:
+            parse.return_value.path=str(destination)
+            gallery.scan()
+        assert gallery.listing()['total']==1
+        assert gallery.listing(q='output.jpg')['total']==0
+        links=gallery.listing(parent=gallery.key(folder))['items']
+        target=next(row['target'] for row in links if row['kind']=='link')
+        assert gallery.listing(parent=target)['total']==1
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),base_url='http://test') as client:
+            assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
+            assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
+        dispatch(dict(action='revoke',folders=[path],shortcuts=[str(destination)],previous=str(destination)))
+        assert destination not in gallery.roots
+        print('Shortcut checks passed')
     finally:
         gallery.stop_workers()
         await gallery.client.aclose()

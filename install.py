@@ -140,7 +140,7 @@ def main():
     if args.share:
         folders=[]
         for folder in args.share:
-            folders.append(validate(folder,folders))
+            folders.append(validate(folder,folders+read('shortcuts',[])))
         write('folders',folders)
     if args.relay:
         cfg.update(public=True,server=str(ipaddress.IPv4Address(args.relay)))

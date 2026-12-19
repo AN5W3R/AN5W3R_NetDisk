@@ -66,6 +66,7 @@ async def gallery(path:str,request:Request):
     if '..' in path or not all(char.isalnum() or char in '/.-_' for char in path):
         return Response(status_code=400)
     forwarded={key:request.headers[key] for key in ('range','if-range') if key in request.headers}
+    forwarded['Host']='127.0.0.1'
     forwarded['X-Album-Grants']=json.dumps(grants,separators=(',',':'))
     query=dict(request.query_params)
     if path in ('share','share/'):

@@ -13,17 +13,18 @@ lock=threading.Lock()
 def dispatch(data):
     action=data['action']
     folders=read('folders',[])
+    shortcuts=read('shortcuts',[])
     users=read('users',{}) if cfg['public'] else {}
     if action=='status':
         states=['active','inactive' if gallery.paused else 'active']
         if cfg['public']:
             states.extend(['active','active' if gallery.relay and gallery.relay.poll() is None else 'inactive'])
-        return dict(folders=folders,states=states,public=cfg['public'],
+        return dict(folders=folders,shortcuts=shortcuts,states=states,public=cfg['public'],
                     users=[dict(name=name,grants=entry[2]) for name,entry in users.items()])
     if data.get('folders')!=folders:
         raise ValueError()
     if action in ('edit','add','delete'):
-        if not cfg['public'] or set(data['account']['grants'])!=set(folders):
+        if not cfg['public'] or set(data['account']['grants'])!=set(folders+shortcuts):
             raise ValueError()
         from relay.gateway import sessions
         change(users,action,**data['account'])
@@ -31,12 +32,24 @@ def dispatch(data):
         sessions.clear()
         return {}
     with gallery.mutex:
-        if action in ('append','replace','remove'):
-            if action!='append':
-                folders.remove(data['previous'])
-            if action!='remove':
-                folders.append(validate(data['folder'],folders))
-            write('folders',folders)
+        if action in ('append','replace','remove','authorize','revoke'):
+            special=action in ('authorize','revoke')
+            if special and data.get('shortcuts')!=shortcuts:
+                raise ValueError()
+            selected=shortcuts if special else folders
+            if action in ('replace','remove','revoke'):
+                selected.remove(data['previous'])
+            if action not in ('remove','revoke'):
+                selected.append(validate(data['folder'],folders+shortcuts))
+            if special and cfg['public']:
+                from relay.gateway import sessions
+                for entry in users.values():
+                    if entry[2] is None:
+                        entry[2]=dict.fromkeys(folders,2)
+                    entry[2].pop(selected[-1] if action=='authorize' else data['previous'],None)
+                write('users',users)
+                sessions.clear()
+            write('shortcuts' if special else 'folders',selected)
             gallery.stop_workers()
             gallery.roots=roots()
             with gallery.db() as conn:
