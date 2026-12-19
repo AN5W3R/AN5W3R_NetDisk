@@ -14,6 +14,8 @@ def dispatch(data):
     action=data['action']
     folders=read('folders',[])
     shortcuts=read('shortcuts',[])
+    if action=='links':
+        return dict(links=gallery.discovered,ready=gallery.ready)
     users=read('users',{}) if cfg['public'] else {}
     if action=='status':
         states=['active','inactive' if gallery.paused else 'active']
@@ -40,7 +42,14 @@ def dispatch(data):
             if action in ('replace','remove','revoke'):
                 selected.remove(data['previous'])
             if action not in ('remove','revoke'):
-                selected.append(validate(data['folder'],folders+shortcuts))
+                try:
+                    selected.append(validate(data['folder'],folders+shortcuts))
+                except PermissionError as error:
+                    raise HTTPException(403,'网盘服务账号无权访问该目录。请检查目标目录的读取和进入权限，以及各级父目录的穿行权限。') from error
+                except ValueError as error:
+                    if isinstance(error.__cause__,(FileNotFoundError,NotADirectoryError)):
+                        raise HTTPException(400,'目录不存在或路径不是文件夹，请检查路径和磁盘挂载状态。') from error
+                    raise
             if special and cfg['public']:
                 from relay.gateway import sessions
                 for entry in users.values():

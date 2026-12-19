@@ -49,15 +49,22 @@ def launch(root):
 def allowed(path):
     return any(path.is_relative_to(root) for root in roots) and path.resolve(strict=True)==path
 
-def shortcut(path):
+discovered=[]
+
+def link_target(path,target,links):
+    usable=target.is_dir() and not path.is_relative_to(target)
+    active=usable and allowed(target)
+    links.append(dict(source=str(path),target=str(target),state='active' if active else 'pending' if usable else 'invalid'))
+    return target if active else None
+
+def shortcut(path,links):
     try:
         if path.stat().st_size>1048576:
             return None
         target=mount(pylnk3.parse(str(path)).path)
-        if allowed(target) and target.is_dir() and not path.is_relative_to(target):
-            return target
+        return link_target(path,target,links)
     except Exception:
-        pass
+        links.append(dict(source=str(path),target='',state='invalid'))
 
 def db():
     conn=sqlite3.connect(state/'gallery.db',timeout=20)
@@ -80,6 +87,8 @@ def save(conn, parent, rows):
         conn.executemany('delete from entries where id=?',[(item,) for item in old])
 
 def scan():
+    global discovered
+    links=[]
     seen=set()
     with closing(db()) as conn:
         save(conn,'',[record(root,'','dir' if root.is_dir() and allowed(root) else 'offline') for root in roots])
@@ -106,8 +115,8 @@ def scan():
                                 ext=path.suffix.lower()
                                 target=None
                                 if item.is_symlink() or getattr(path,'is_junction',lambda:False)():
-                                    target=path.resolve(strict=True)
-                                    if not target.is_dir() or not allowed(target) or path.is_relative_to(target):
+                                    target=link_target(path,path.resolve(strict=False),links)
+                                    if not target:
                                         continue
                                     kind='link'
                                 elif item.is_dir(follow_symlinks=False):
@@ -118,7 +127,7 @@ def scan():
                                 elif not item.is_file(follow_symlinks=False):
                                     continue
                                 elif ext=='.lnk':
-                                    target=shortcut(path)
+                                    target=shortcut(path,links)
                                     kind='link' if target else 'offline'
                                 else:
                                     kind='photo' if ext in photos or ext in formats else 'file'
@@ -132,6 +141,7 @@ def scan():
             conn.execute('CREATE TEMP TABLE live(id TEXT PRIMARY KEY)')
             conn.executemany('INSERT INTO live VALUES(?)',[(item,) for item in seen])
             conn.execute("delete from entries where parent!='' and parent not in (select id from live)")
+    discovered=sorted(links,key=lambda link:link['source'])
     total=0
     for file in sorted(cache.glob('*.webp'),key=lambda file:file.stat().st_mtime,reverse=True):
         total+=file.stat().st_size

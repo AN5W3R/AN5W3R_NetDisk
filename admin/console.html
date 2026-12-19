@@ -31,7 +31,10 @@ const el=id=>document.getElementById(id)
 let data,busy=false
 async function api(action,extra={}){
  const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,shortcuts:data?.shortcuts,...extra})})
- if(!response.ok)throw Error('操作失败，请检查目录路径、用户名和密码，刷新后重试。')
+ if(!response.ok){
+ const error=await response.json().catch(()=>null)
+ throw Error(typeof error?.detail==='string'&&error.detail!=='Bad Request'?error.detail:'操作失败，请检查目录路径、用户名和密码，刷新后重试。')
+ }
  return response.json()
 }
 function node(type,text,parent){
@@ -83,6 +86,30 @@ async function run(action,extra={}){
  }catch(error){el('message').textContent=error.message}finally{busy=false}
 }
 el('refresh').onclick=()=>run('status')
+const links=document.createElement('div')
+links.id='discovered'
+el('shortcuts').before(links)
+let lastLinks=''
+async function refreshLinks(){
+ try{
+ if(document.hidden||busy)return
+ const result=await api('links')
+ const snapshot=JSON.stringify(result)
+ if(snapshot===lastLinks)return
+ links.replaceChildren()
+ node('p',result.ready?'自动发现 · '+result.links.length+' 条链接':'正在等待索引更新…',links)
+ for(const link of result.links){
+ const row=line('discovered',link.source+' → '+(link.target||'无法解析'))
+ if(link.state==='pending'){
+ node('button','授权目标',row).onclick=()=>run('authorize',{folder:link.target})
+ }else node('small',link.state==='active'?'已授权':'不可用',row)
+ }
+ lastLinks=snapshot
+ }catch(error){
+ links.textContent='暂时无法获取链接，稍后自动重试'
+ lastLinks=''
+ }finally{setTimeout(refreshLinks,5000)}
+}
 el('authorize').onsubmit=event=>{event.preventDefault();run('authorize',{folder:el('destination').value})}
 el('append').onsubmit=event=>{event.preventDefault();run('append',{folder:el('folder').value})}
 el('users').onchange=edit
@@ -97,5 +124,5 @@ function save(remove){
 el('editor').onsubmit=event=>{event.preventDefault();save(false)}
 el('removeUser').onclick=()=>save(true)
 for(const [action,title] of Object.entries({start:'启动相册',stop:'停止相册',restart:'刷新索引',clear:'清理缓存'}))node('button',title,el('actions')).onclick=()=>run(action)
-run('status')
+run('status').then(refreshLinks)
 </script></html>

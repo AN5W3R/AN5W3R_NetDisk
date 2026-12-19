@@ -50,15 +50,38 @@ async def check(directory):
         print('Public access levels passed')
         from admin.localadmin import dispatch
         from unittest.mock import patch
+        from fastapi import FastAPI
+        from admin.localadmin import register
+        admin=FastAPI()
+        register(admin)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=admin),base_url='http://localhost',headers={'X-Album-Admin':'1'}) as manager:
+            payload=dict(action='append',folders=[path],folder=str(directory/'missing'))
+            missing=await manager.post('/admin/api',json=payload)
+            assert missing.status_code==400 and '不存在' in missing.json()['detail']
+            payload['folder']=path
+            with patch('core.runtime.os.scandir',side_effect=PermissionError):
+                denied=await manager.post('/admin/api',json=payload)
+            assert denied.status_code==403 and '无权访问' in denied.json()['detail']
+            assert dispatch(dict(action='status'))['folders']==[path]
         destination=directory/'exports'
         destination.mkdir()
         (destination/'output.jpg').write_bytes(image.read_bytes())
         (folder/'exports.lnk').touch()
+        if os.name!='nt':
+            (folder/'alias').symlink_to(destination,target_is_directory=True)
+        with patch.object(gallery.pylnk3,'parse') as parse:
+            parse.return_value.path=str(destination)
+            gallery.scan()
+        links=dispatch(dict(action='links'))['links']
+        assert len(links)==(1 if os.name=='nt' else 2)
+        assert all(link['state']=='pending' and link['target']==str(destination) for link in links)
+        assert destination not in gallery.roots
         dispatch(dict(action='authorize',folders=[path],shortcuts=[],folder=str(destination)))
         with patch.object(gallery.pylnk3,'parse') as parse:
             parse.return_value.path=str(destination)
             gallery.scan()
         assert gallery.listing()['total']==1
+        assert all(link['state']=='active' for link in gallery.discovered)
         assert gallery.listing(q='output.jpg')['total']==0
         links=gallery.listing(parent=gallery.key(folder))['items']
         target=next(row['target'] for row in links if row['kind']=='link')
@@ -68,6 +91,10 @@ async def check(directory):
             assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
         dispatch(dict(action='revoke',folders=[path],shortcuts=[str(destination)],previous=str(destination)))
         assert destination not in gallery.roots
+        (folder/'exports.lnk').unlink()
+        (folder/'alias').unlink(missing_ok=True)
+        gallery.scan()
+        assert not gallery.discovered
         print('Shortcut checks passed')
     finally:
         gallery.stop_workers()

@@ -51,7 +51,13 @@ foreach($title in @('添加目录','更换目录','移除目录','刷新索引',
     [void](Invoke-Console $payload)
    }
    Update-Shares
-  }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message)}
+  }catch{
+   $message=$_.Exception.Message
+   if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403){
+    $message='网盘服务账号无权访问目录。请检查目标目录的读取权限及各级父目录的穿行权限。'
+   }
+   [void][Windows.Forms.MessageBox]::Show($message)
+  }
  })
  $form.Controls.Add($button)
  $index++

@@ -40,8 +40,15 @@ def mount(value):
 
 def validate(value,other=()):
     path=mount(value)
-    if not path.is_dir() or path.resolve(strict=True)!=path:
-        raise ValueError('Folder missing or redirected')
+    try:
+        if path.resolve(strict=True)!=path:
+            raise ValueError('Folder redirected')
+        with os.scandir(path) as entries:
+            next(entries,None)
+        if not windows and not os.access(path,os.X_OK):
+            raise PermissionError(str(path))
+    except (FileNotFoundError,NotADirectoryError) as error:
+        raise ValueError('Folder missing') from error
     for folder in [home,project,*map(mount,other)]:
         if path.is_relative_to(folder) or folder.is_relative_to(path):
             raise ValueError('Overlapping folders')
