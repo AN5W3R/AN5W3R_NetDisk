@@ -89,6 +89,20 @@ async def check(directory):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),base_url='http://test') as client:
             assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
             assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
+            from core.runtime import cfg
+            with patch.dict(cfg,public=True):
+                account=dict(old='test',name='test',password='',grants={path:2,str(destination):0})
+                dispatch(dict(action='edit',folders=[path],account=dict(account,admin=True)))
+                assert dispatch(dict(action='status'))['users'][0]['admin']
+                assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
+                assert (await client.get('/admin')).status_code==404
+                contents=await client.get('/share/api/list',params={'parent':target})
+                assert contents.json()['items'][0]['download']
+                assert (await client.get('/share/files/'+gallery.key(destination/'output.jpg'))).is_success
+                dispatch(dict(action='edit',folders=[path],account=dict(account,admin=False)))
+                assert (await client.get('/share/api/list')).status_code==401
+                assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
+                assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
         dispatch(dict(action='revoke',folders=[path],shortcuts=[str(destination)],previous=str(destination)))
         assert destination not in gallery.roots
         (folder/'exports.lnk').unlink()

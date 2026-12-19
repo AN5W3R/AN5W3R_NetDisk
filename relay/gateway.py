@@ -9,7 +9,7 @@ app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 sessions={}
 failures=[]
 import base64, json
-from relay.accounts import verify
+from relay.accounts import verify, is_admin
 from core.runtime import read
 
 from album.gallery import app as gallery_app
@@ -40,7 +40,7 @@ async def login(request:Request):
         sessions.pop(next(iter(sessions)))
     token=secrets.token_urlsafe(32)
     entry=users[form['user'][0]]
-    sessions[token]=(now+3600,entry[2] if len(entry)>2 else None)
+    sessions[token]=(now+3600,None if is_admin(entry) or len(entry)<3 else entry[2])
     response=RedirectResponse('/share',303,headers=headers)
     response.set_cookie('album',token,httponly=True,samesite='strict',max_age=3600)
     return response

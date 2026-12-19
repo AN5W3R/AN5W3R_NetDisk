@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from album import gallery
 from core.runtime import cfg,read,write,roots,validate,project,home
-from relay.accounts import change
+from relay.accounts import change, is_admin
 
 lock=threading.Lock()
 
@@ -22,7 +22,7 @@ def dispatch(data):
         if cfg['public']:
             states.extend(['active','active' if gallery.relay and gallery.relay.poll() is None else 'inactive'])
         return dict(folders=folders,shortcuts=shortcuts,states=states,public=cfg['public'],
-                    users=[dict(name=name,grants=entry[2]) for name,entry in users.items()])
+                    users=[dict(name=name,grants=entry[2],admin=is_admin(entry)) for name,entry in users.items()])
     if data.get('folders')!=folders:
         raise ValueError()
     if action in ('edit','add','delete'):
