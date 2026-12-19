@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.parse import quote
 from contextlib import asynccontextmanager, closing
 import httpx, pylnk3, pillow_heif
-from core.runtime import home as state, cfg, binary, mount, roots as load_roots, read
+from core.runtime import home as state, cfg, binary, mount, roots as load_roots, project
 import socket
 from album.rawview import formats, source_image, metadata
 from PIL import Image, ImageOps
@@ -51,20 +51,68 @@ def allowed(path):
 
 discovered=[]
 
-def link_target(path,target,links):
-    usable=target.is_dir() and not path.is_relative_to(target)
-    active=usable and allowed(target)
-    links.append(dict(source=str(path),target=str(target),state='active' if active else 'pending' if usable else 'invalid'))
-    return target if active else None
+aliases={}
 
-def shortcut(path,links):
+def destination(source):
+    if source.is_symlink() or getattr(source,'is_junction',lambda:False)():
+        return source.resolve(strict=True)
+    if source.suffix.lower()=='.lnk' and source.stat().st_size<=1048576:
+        return mount(pylnk3.parse(str(source)).path).resolve(strict=True)
+    raise ValueError('Invalid link')
+
+def safe_target(target):
+    if target.parent==target or not target.is_dir():
+        return False
+    if any(target.is_relative_to(folder) or folder.is_relative_to(target) for folder in (state,project)):
+        return False
+    parts=[part.casefold() for part in target.parts]
+    if any(part.startswith('.') and part not in ('.','..') for part in parts):
+        return False
+    if parts[1:] in (['home'],['users'],['mnt','c','users']):
+        return False
+    if target.anchor=='/' and parts[1] in ('etc','proc','sys','dev','root','boot','run','var','usr','opt','bin','sbin','lib','lib64'):
+        return False
+    if parts[1:2]==['mnt'] and len(parts)<=3:
+        return False
+    return not set(parts).intersection({'windows','program files','program files (x86)','programdata','appdata','system volume information','$recycle.bin'})
+
+def physical(path):
+    current=path
+    mapping=aliases
+    for ancestor in reversed((path,*path.parents)):
+        if ancestor in mapping:
+            source,target=mapping[ancestor]
+            try:
+                if destination(source)!=target:
+                    return None
+            except Exception:
+                return None
+            current=target/path.relative_to(ancestor)
+    if current.resolve(strict=True)!=current:
+        return None
+    return current if current!=path or allowed(path) else None
+
+def follow(source,logical,trail,depth,links,mapping):
+    target=None
     try:
-        if path.stat().st_size>1048576:
-            return None
-        target=mount(pylnk3.parse(str(path)).path)
-        return link_target(path,target,links)
+        target=destination(source)
+        if any(parent.is_relative_to(target) for parent in trail):
+            status='cycle'
+        elif depth>=16:
+            status='depth'
+        elif not safe_target(target):
+            status='blocked'
+        else:
+            with os.scandir(target):
+                pass
+            status='active'
+            mapping[logical]=(source,target)
+    except (RuntimeError,OSError) as error:
+        status='cycle' if isinstance(error,RuntimeError) or error.errno==40 else 'invalid'
     except Exception:
-        links.append(dict(source=str(path),target='',state='invalid'))
+        status='invalid'
+    links.append(dict(source=str(logical),target=str(target or ''),state=status))
+    return target if status=='active' else None
 
 def db():
     conn=sqlite3.connect(state/'gallery.db',timeout=20)
@@ -87,7 +135,9 @@ def save(conn, parent, rows):
         conn.executemany('delete from entries where id=?',[(item,) for item in old])
 
 def scan():
-    global discovered
+    global discovered,aliases
+    mapping={}
+    scanned={}
     links=[]
     seen=set()
     with closing(db()) as conn:
@@ -97,50 +147,49 @@ def scan():
                 continue
             if root not in workers or workers[root].poll()!=None:
                 launch(root)
-            stack=[root]
+            stack=[(root,root,(root,),0)]
             while stack:
-                folder=stack.pop()
-                parent=key(folder)
+                folder,logical,trail,depth=stack.pop()
+                parent=key(logical)
                 if parent in seen:
                     continue
                 seen.add(parent)
                 rows=[]
-                try:
-                    with os.scandir(folder) as files:
-                        for item in files:
-                            path=Path(item.path)
-                            if item.name.startswith('.') or path in roots:
+                if folder not in scanned:
+                    try:
+                        with os.scandir(folder) as files:
+                            scanned[folder]=[item for item in files if not item.name.startswith('.')]
+                    except OSError:
+                        scanned[folder]=[]
+                for item in scanned[folder]:
+                    source=Path(item.path)
+                    path=logical/item.name
+                    try:
+                        ext=source.suffix.lower()
+                        if item.is_symlink() or getattr(source,'is_junction',lambda:False)() or (ext=='.lnk' and item.is_file(follow_symlinks=False)):
+                            target=follow(source,path,trail,depth,links,mapping)
+                            if not target:
                                 continue
-                            try:
-                                ext=path.suffix.lower()
-                                target=None
-                                if item.is_symlink() or getattr(path,'is_junction',lambda:False)():
-                                    target=link_target(path,path.resolve(strict=False),links)
-                                    if not target:
-                                        continue
-                                    kind='link'
-                                elif item.is_dir(follow_symlinks=False):
-                                    if not allowed(path):
-                                        continue
-                                    stack.append(path)
-                                    kind='dir'
-                                elif not item.is_file(follow_symlinks=False):
-                                    continue
-                                elif ext=='.lnk':
-                                    target=shortcut(path,links)
-                                    kind='link' if target else 'offline'
-                                else:
-                                    kind='photo' if ext in photos or ext in formats else 'file'
-                                rows.append(record(path,parent,kind,target,item.stat(follow_symlinks=False)))
-                            except (OSError,RuntimeError):
+                            stack.append((target,path,trail+(target,),depth+1))
+                            kind='link'
+                        elif item.is_dir(follow_symlinks=False):
+                            if source.resolve(strict=True)!=source or (depth and not safe_target(source)):
                                 continue
-                except OSError:
-                    pass
+                            stack.append((source,path,trail+(source,),depth))
+                            kind='dir'
+                        elif item.is_file(follow_symlinks=False):
+                            kind='photo' if ext in photos or ext in formats else 'file'
+                        else:
+                            continue
+                        rows.append(record(path,parent,kind,None,item.stat(follow_symlinks=False)))
+                    except (OSError,RuntimeError):
+                        continue
                 save(conn,parent,rows)
         with conn:
             conn.execute('CREATE TEMP TABLE live(id TEXT PRIMARY KEY)')
             conn.executemany('INSERT INTO live VALUES(?)',[(item,) for item in seen])
             conn.execute("delete from entries where parent!='' and parent not in (select id from live)")
+    aliases=mapping
     discovered=sorted(links,key=lambda link:link['source'])
     total=0
     for file in sorted(cache.glob('*.webp'),key=lambda file:file.stat().st_mtime,reverse=True):
@@ -190,11 +239,17 @@ def policy(request):
     raw=request.headers.get('X-Album-Grants') if request else None
     grants=json.loads(raw) if raw else None
     if grants is None:
-        return lambda path: 2 if any(Path(path).is_relative_to(root) for root in roots) else 0
+        return lambda path,directory=False: 2 if any(Path(path).is_relative_to(root) for root in roots) else 0
     levels={mount(name):level for name,level in grants.items()}
-    ordered=sorted(roots,key=lambda root:-len(root.parts))
-    def access(path):
-        return next((levels.get(root,0) for root in ordered if Path(path).is_relative_to(root)),0)
+    ancestors={parent for folder,level in levels.items() if level for parent in folder.parents}
+    def access(path,directory=False):
+        path=Path(path)
+        if not any(path.is_relative_to(root) for root in roots):
+            return 0
+        for candidate in (path,*path.parents):
+            if candidate in levels or candidate in roots:
+                return levels.get(candidate,0) or int(directory and path in ancestors)
+        return 0
     return access
 
 def lookup(item,access,minimum=1):
@@ -205,8 +260,10 @@ def lookup(item,access,minimum=1):
     if row:
         path=Path(row['path'])
         try:
-            if access(path)>=minimum and allowed(path):
-                return path,row
+            if access(path,row['kind'] in ('dir','link'))>=minimum:
+                actual=physical(path)
+                if actual is not None:
+                    return actual,row
         except (OSError,RuntimeError):
             pass
     raise HTTPException(404)
@@ -235,12 +292,8 @@ def listing(parent:str='',q:str='',sort:str='name',kind:str='',offset:int=0,requ
         params.append(q)
     with closing(db()) as conn:
         conn.create_function('level',1,access)
-        if not parent:
-            hidden=tuple(map(mount,read('shortcuts',[])))
-            if hidden:
-                conn.create_function('hidden',1,lambda path:any(Path(path).is_relative_to(root) for root in hidden))
-                where+=' and not hidden(path)'
-        where+=" and level(path)>0 and (kind!='link' or exists(select 1 from entries dest where dest.id=entries.target and level(dest.path)>0))"
+        conn.create_function('visible',2,access)
+        where+=" and visible(path,kind in ('dir','link'))>0"
         total=conn.execute('select count(*) from entries where '+where,params).fetchone()[0]
         rows=conn.execute("select id,name,kind,size,mtime/1000000 as time,target from entries where "+where+" order by kind in ('dir','link') desc,"+order+",id limit ? offset ?",params+[cfg["page"],max(offset,0)])
         items=[dict(row) for row in rows]
@@ -249,7 +302,7 @@ def listing(parent:str='',q:str='',sort:str='name',kind:str='',offset:int=0,requ
         for item in items:
             item['raw']=Path(item['name']).suffix.lower() in formats
             if item['kind'] in ('dir','link'):
-                cover=conn.execute("select id from entries where parent=? and kind='photo' limit 1",(item['target'] or item['id'],)).fetchone()
+                cover=conn.execute("select id from entries where parent=? and kind='photo' and level(path)>0 limit 1",(item['target'] or item['id'],)).fetchone()
                 item['cover']=cover[0] if cover else ''
     return dict(items=items,total=total,ready=ready)
 
@@ -267,9 +320,9 @@ def image(item:str,request:Request):
     path,row=lookup(item,access)
     if row['kind']!='photo':
         raise HTTPException(404)
-    width=cfg['thumb'] if '/thumb/' in request.url.path else 3840 if request.query_params.get('hd') and access(path)==2 else cfg['preview']
+    width=cfg['thumb'] if '/thumb/' in request.url.path else 3840 if request.query_params.get('hd') and access(row['path'])==2 else cfg['preview']
     stat=path.stat()
-    target=cache/(key((item,stat.st_mtime_ns,stat.st_size,width))+'.webp')
+    target=cache/(key((str(path),stat.st_mtime_ns,stat.st_size,width))+'.webp')
     with slots:
         if not target.exists():
             try:
@@ -292,6 +345,10 @@ async def original(request:Request,item:str,download:int=0):
     path,row=lookup(item,policy(request),2)
     if row['kind'] not in ('file','photo') or not path.is_file():
         raise HTTPException(404)
+    if path!=Path(row['path']):
+        mode='attachment' if download or path.suffix.lower() not in inline else 'inline'
+        return FileResponse(path,filename=path.name,content_disposition_type=mode,
+                            headers={'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'"})
     root=next(root for root in roots if path.is_relative_to(root))
     if root not in workers or workers[root].poll()!=None:
         raise HTTPException(503)

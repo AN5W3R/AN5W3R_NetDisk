@@ -67,48 +67,80 @@ async def check(directory):
         destination.mkdir()
         (destination/'output.jpg').write_bytes(image.read_bytes())
         (folder/'exports.lnk').touch()
+        parser=patch.object(gallery.pylnk3,'parse')
+        parser.start().return_value.path=str(destination)
         if os.name!='nt':
             (folder/'alias').symlink_to(destination,target_is_directory=True)
-        with patch.object(gallery.pylnk3,'parse') as parse:
-            parse.return_value.path=str(destination)
-            gallery.scan()
+        gallery.scan()
         links=dispatch(dict(action='links'))['links']
         assert len(links)==(1 if os.name=='nt' else 2)
-        assert all(link['state']=='pending' and link['target']==str(destination) for link in links)
-        assert destination not in gallery.roots
-        dispatch(dict(action='authorize',folders=[path],shortcuts=[],folder=str(destination)))
-        with patch.object(gallery.pylnk3,'parse') as parse:
-            parse.return_value.path=str(destination)
-            gallery.scan()
+        assert all(link['state']=='active' for link in links)
         assert gallery.listing()['total']==1
-        assert all(link['state']=='active' for link in gallery.discovered)
-        assert gallery.listing(q='output.jpg')['total']==0
-        links=gallery.listing(parent=gallery.key(folder))['items']
-        target=next(row['target'] for row in links if row['kind']=='link')
+        target=gallery.key(folder/'exports.lnk')
         assert gallery.listing(parent=target)['total']==1
+        if os.name!='nt':
+            (destination/'back').symlink_to(folder,target_is_directory=True)
+            gallery.scan()
+            assert any(link['state']=='cycle' for link in gallery.discovered)
+            (destination/'back').unlink()
+            chain=folder
+            for number in range(17):
+                child=directory/('step'+str(number))
+                child.mkdir()
+                (chain/'jump').symlink_to(child,target_is_directory=True)
+                chain=child
+            gallery.scan()
+            assert sum(link['state']=='depth' for link in gallery.discovered)==1
+            (folder/'jump').unlink()
+            gallery.scan()
+            target=gallery.key(folder/'alias')
+            assert gallery.listing(parent=target)['total']==1
+        alias=folder/('alias' if os.name!='nt' else 'exports.lnk')
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),base_url='http://test') as client:
             assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
-            assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
+            assert (await client.get('/share/api/list',params={'parent':target})).status_code==200
             from core.runtime import cfg
             with patch.dict(cfg,public=True):
-                account=dict(old='test',name='test',password='',grants={path:2,str(destination):0})
+                account=dict(old='test',name='test',password='',grants={path:2,str(alias):0})
                 dispatch(dict(action='edit',folders=[path],account=dict(account,admin=True)))
                 assert dispatch(dict(action='status'))['users'][0]['admin']
                 assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
                 assert (await client.get('/admin')).status_code==404
                 contents=await client.get('/share/api/list',params={'parent':target})
                 assert contents.json()['items'][0]['download']
-                assert (await client.get('/share/files/'+gallery.key(destination/'output.jpg'))).is_success
+                assert (await client.get('/share/files/'+gallery.key(alias/'output.jpg'))).is_success
                 dispatch(dict(action='edit',folders=[path],account=dict(account,admin=False)))
                 assert (await client.get('/share/api/list')).status_code==401
                 assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
                 assert (await client.get('/share/api/list',params={'parent':target})).status_code==404
-        dispatch(dict(action='revoke',folders=[path],shortcuts=[str(destination)],previous=str(destination)))
+
         assert destination not in gallery.roots
+        parser.stop()
         (folder/'exports.lnk').unlink()
         (folder/'alias').unlink(missing_ok=True)
         gallery.scan()
         assert not gallery.discovered
+        nested=folder/'year'/'event'
+        nested.mkdir(parents=True)
+        (folder/'year'/'private').mkdir()
+        photo=nested/'selected.jpg'
+        photo.write_bytes(image.read_bytes())
+        gallery.scan()
+        with patch.dict(cfg,public=True):
+            assert str(nested) in {item['path'] for item in dispatch(dict(action='status'))['directories']}
+            account=dict(old='test',name='test',password='',grants={path:0,str(nested):1})
+            dispatch(dict(action='edit',folders=[path],account=account))
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),base_url='http://test') as client:
+                assert (await client.post('/login',data={'user':'test','password':'test123'})).status_code==303
+                parent=''
+                for expected in (folder,folder/'year',nested,photo):
+                    result=(await client.get('/share/api/list',params={'parent':parent})).json()
+                    assert [item['name'] for item in result['items']]==[expected.name]
+                    parent=gallery.key(expected)
+                assert (await client.get('/share/api/list?q=.jpg')).json()['total']==1
+                assert (await client.get('/share/preview/'+gallery.key(image))).status_code==404
+                assert (await client.get('/share/preview/'+gallery.key(photo))).is_success
+                assert (await client.get('/share/files/'+gallery.key(photo))).status_code==404
         print('Shortcut checks passed')
     finally:
         gallery.stop_workers()

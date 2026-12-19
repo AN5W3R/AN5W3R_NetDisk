@@ -18,13 +18,14 @@ input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
 <main id="dashboard">
 <section><h2>服务状态</h2><div id="states"></div><nav id="actions"></nav></section>
 <div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="绝对路径，例如 E:\share 或 /data/photos" required><button>添加目录</button></form></section>
-<section><h2>快捷方式授权目录</h2><p>填写 .lnk 指向的文件夹。首页不展示，局域网可浏览和下载。公网需单独授权。</p><div id="shortcuts"></div><form id="authorize"><input id="destination" placeholder="目标文件夹绝对路径" required><button>授权目录</button></form></section></div>
+<p>目录链接自动继承所在目录权限，包括指向共享范围外的链接。可在权限树中单独覆盖。</p><div id="discovered"></div></div>
+
 <section><h2>公网用户</h2><select id="users"></select><form id="editor">
 <label>用户名<input id="username" required maxlength=40 autocomplete=off></label>
 <label>新密码<input id="pw" type="password" minlength=6 maxlength=128 placeholder="编辑时留空保留密码" autocomplete="new-password"></label>
 <label>确认密码<input id="repeat" type=password autocomplete="new-password"></label>
 <label><input type="checkbox" id="fileAdmin" style="width:auto"> 设为管理员（全部共享文件）</label>
-<p>管理员可预览、下载当前和未来的全部共享内容，包括已授权的快捷方式目标。后台仍仅限内网访问。取消后恢复下方权限。</p>
+<p>管理员可预览、下载当前和未来的全部共享内容，包括链接目录。后台仍仅限内网访问。取消后恢复下方权限。</p>
 <div id="rules"></div><p>仅预览仍可保存预览图。保存后公网用户需重新登录。</p>
 <nav><button class="primary">保存用户</button><button type=button class="danger" id="removeUser">删除用户</button></nav>
 </form></section></div></main>
@@ -32,7 +33,7 @@ input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
 const el=id=>document.getElementById(id)
 let data,busy=false
 async function api(action,extra={}){
- const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,shortcuts:data?.shortcuts,...extra})})
+ const response=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json','X-Album-Admin':'1'},body:JSON.stringify({action,folders:data?.folders,...extra})})
  if(!response.ok){
  const error=await response.json().catch(()=>null)
  throw Error(typeof error?.detail==='string'&&error.detail!=='Bad Request'?error.detail:'操作失败，请检查目录路径、用户名和密码，刷新后重试。')
@@ -57,10 +58,38 @@ function edit(){
  el('pw').value=el('repeat').value=''
  el('removeUser').hidden=!current||data.users.length<2
  el('rules').replaceChildren()
- for(const path of data.folders.concat(data.shortcuts)){
- const choice=node('select','',line('rules',data.shortcuts.includes(path)?'快捷方式 · '+path:path))
- for(const title of ['隐藏','仅预览图片','预览和下载'])choice.add(new Option(title))
- choice.selectedIndex=current?(current.grants===null?2:current.grants[path]||0):0
+ node('p','展开目录可单独授权。子目录默认继承，单独设置优先。仅分享一个子目录时，将上级设为隐藏。',el('rules'))
+ const children=new Map()
+ for(const item of data.directories){
+ if(!children.has(item.parent))children.set(item.parent,[])
+ children.get(item.parent).push(item)
+ }
+ function branch(parent,path,label,root=false){
+ const row=node('div','',parent);row.className='line'
+ const nested=children.get(path)
+ const toggle=nested?node('button','▶',row):null
+ node('span',label,row).title=path
+ const choice=node('select','',row)
+ choice.dataset.path=path
+ choice.setAttribute('aria-label',path)
+ if(!root)choice.add(new Option('继承上级',''))
+ ;['隐藏','仅预览图片','预览和下载'].forEach((title,index)=>choice.add(new Option(title,String(index))))
+ choice.value=String(current?.grants?.[path]??(root?(current?.grants===null?2:0):''))
+ if(toggle){
+ toggle.type='button'
+ const group=node('div','',parent)
+ group.style.cssText='margin-left:12px;padding-left:8px;border-left:2px solid #d8e8de'
+ for(const child of nested)branch(group,child.path,child.name)
+ function expand(open){
+ group.hidden=!open;toggle.textContent=open?'▼':'▶'
+ toggle.setAttribute('aria-expanded',String(open))
+ }
+ expand([...group.querySelectorAll('select')].some(select=>select.value!==''))
+ toggle.onclick=()=>expand(group.hidden)
+ }
+ }
+ for(const path of data.folders){
+ branch(el('rules'),path,path,true)
  }
  updateRole()
 }
@@ -74,18 +103,13 @@ function render(){
  node('button','移除',row).onclick=()=>run('remove',{previous})
  }
  el('users').replaceChildren()
- el('shortcuts').replaceChildren()
- for(const previous of data.shortcuts){
- const row=line('shortcuts',previous)
- node('button','撤销授权',row).onclick=()=>run('revoke',{previous})
- }
  for(const record of data.users)el('users').add(new Option(record.name+(record.admin?'（管理员）':'')))
  el('users').add(new Option('＋ 新增用户'))
  edit()
 }
 async function run(action,extra={}){
  if(busy)return
- if(['delete','remove','replace','append','stop','clear','authorize','revoke'].includes(action)&&!confirm('确认执行此操作？可能中断当前访问。'))return
+ if(['delete','remove','replace','append','stop','clear'].includes(action)&&!confirm('确认执行此操作？可能中断当前访问。'))return
  busy=true;el('message').textContent='处理中…'
  try{
  if(action!=='status')await api(action,extra)
@@ -94,9 +118,7 @@ async function run(action,extra={}){
  }catch(error){el('message').textContent=error.message}finally{busy=false}
 }
 el('refresh').onclick=()=>run('status')
-const links=document.createElement('div')
-links.id='discovered'
-el('shortcuts').before(links)
+const links=el('discovered')
 let lastLinks=''
 async function refreshLinks(){
  try{
@@ -108,9 +130,8 @@ async function refreshLinks(){
  node('p',result.ready?'自动发现 · '+result.links.length+' 条链接':'正在等待索引更新…',links)
  for(const link of result.links){
  const row=line('discovered',link.source+' → '+(link.target||'无法解析'))
- if(link.state==='pending'){
- node('button','授权目标',row).onclick=()=>run('authorize',{folder:link.target})
- }else node('small',link.state==='active'?'已授权':'不可用',row)
+ node('small',({active:'已连接',cycle:'循环引用',depth:'超过 16 层',blocked:'受保护目录'})[link.state]||'不可用',row)
+
  }
  lastLinks=snapshot
  }catch(error){
@@ -118,7 +139,6 @@ async function refreshLinks(){
  lastLinks=''
  }finally{setTimeout(refreshLinks,5000)}
 }
-el('authorize').onsubmit=event=>{event.preventDefault();run('authorize',{folder:el('destination').value})}
 el('append').onsubmit=event=>{event.preventDefault();run('append',{folder:el('folder').value})}
 el('users').onchange=edit
 function save(remove){
@@ -126,7 +146,7 @@ function save(remove){
  const password=el('pw').value
  if(!remove&&password!==el('repeat').value){el('message').textContent='两次输入的密码不一致';return}
  const selects=el('rules').querySelectorAll('select')
- const grants=Object.fromEntries(data.folders.concat(data.shortcuts).map((folder,index)=>[folder,selects[index].selectedIndex]))
+ const grants=Object.fromEntries([...selects].filter(select=>select.value!=='').map(select=>[select.dataset.path,Number(select.value)]))
  const admin=el('fileAdmin').checked
  if(!remove&&admin&&!data.users[el('users').selectedIndex]?.admin&&!confirm('确认允许此用户下载所有现有和未来共享的文件？'))return
  run(remove?'delete':old?'edit':'add',{account:{old,password,name:el('username').value,grants,admin}})

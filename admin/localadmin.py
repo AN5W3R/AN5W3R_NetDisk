@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import closing
 import shutil
 import threading
 from fastapi import HTTPException,Request
@@ -10,10 +11,14 @@ from relay.accounts import change, is_admin
 
 lock=threading.Lock()
 
+def directories():
+    with closing(gallery.db()) as conn:
+        return [dict(path=row['path'],parent=str(Path(row['path']).parent),name=row['name'])
+                for row in conn.execute("select path,name from entries where kind in ('dir','link') and parent!='' order by name collate nocase")]
+
 def dispatch(data):
     action=data['action']
     folders=read('folders',[])
-    shortcuts=read('shortcuts',[])
     if action=='links':
         return dict(links=gallery.discovered,ready=gallery.ready)
     users=read('users',{}) if cfg['public'] else {}
@@ -21,44 +26,54 @@ def dispatch(data):
         states=['active','inactive' if gallery.paused else 'active']
         if cfg['public']:
             states.extend(['active','active' if gallery.relay and gallery.relay.poll() is None else 'inactive'])
-        return dict(folders=folders,shortcuts=shortcuts,states=states,public=cfg['public'],
+        return dict(folders=folders,states=states,public=cfg['public'],
+                    directories=directories() if cfg['public'] else [],
                     users=[dict(name=name,grants=entry[2],admin=is_admin(entry)) for name,entry in users.items()])
     if data.get('folders')!=folders:
         raise ValueError()
     if action in ('edit','add','delete'):
-        if not cfg['public'] or set(data['account']['grants'])!=set(folders+shortcuts):
+        requested=set(data['account']['grants'])
+        required=set(folders)
+        if not cfg['public'] or not required<=requested:
+            raise ValueError()
+        if requested-required and not requested-required<={item['path'] for item in directories()}:
             raise ValueError()
         from relay.gateway import sessions
+        if action=='edit':
+            account=data['account']
+            previous=users[account['old']][2] or {}
+            indexed=required|{item['path'] for item in directories()}
+            for path in previous.keys()-indexed:
+                if any(Path(path).is_relative_to(root) for root in required):
+                    account['grants'][path]=previous[path]
         change(users,action,**data['account'])
         write('users',users)
         sessions.clear()
         return {}
     with gallery.mutex:
-        if action in ('append','replace','remove','authorize','revoke'):
-            special=action in ('authorize','revoke')
-            if special and data.get('shortcuts')!=shortcuts:
-                raise ValueError()
-            selected=shortcuts if special else folders
-            if action in ('replace','remove','revoke'):
+        if action in ('append','replace','remove'):
+            selected=folders
+            if action in ('replace','remove'):
                 selected.remove(data['previous'])
-            if action not in ('remove','revoke'):
+            if action !='remove':
                 try:
-                    selected.append(validate(data['folder'],folders+shortcuts))
+                    selected.append(validate(data['folder'],folders))
                 except PermissionError as error:
                     raise HTTPException(403,'网盘服务账号无权访问该目录。请检查目标目录的读取和进入权限，以及各级父目录的穿行权限。') from error
                 except ValueError as error:
                     if isinstance(error.__cause__,(FileNotFoundError,NotADirectoryError)):
                         raise HTTPException(400,'目录不存在或路径不是文件夹，请检查路径和磁盘挂载状态。') from error
                     raise
-            if special and cfg['public']:
+            if cfg['public'] and action in ('remove','replace'):
                 from relay.gateway import sessions
                 for entry in users.values():
                     if entry[2] is None:
                         entry[2]=dict.fromkeys(folders,2)
-                    entry[2].pop(selected[-1] if action=='authorize' else data['previous'],None)
+                    removed=Path(data['previous'])
+                    entry[2]={name:level for name,level in entry[2].items() if not Path(name).is_relative_to(removed)}
                 write('users',users)
                 sessions.clear()
-            write('shortcuts' if special else 'folders',selected)
+            write('folders',selected)
             gallery.stop_workers()
             gallery.roots=roots()
             with gallery.db() as conn:

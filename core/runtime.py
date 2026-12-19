@@ -70,7 +70,7 @@ def write(name,value):
         db.execute('INSERT OR REPLACE INTO config VALUES (?,?)',(name,json.dumps(value)))
 
 def roots():
-    return {mount(path):0 for path in read('folders',[])+read('shortcuts',[])}
+    return {mount(path):0 for path in read('folders',[])}
 
 def check_platform():
     if platform.system() not in ('Windows','Linux') or platform.machine().lower() not in ('amd64','x86_64'):
