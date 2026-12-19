@@ -9,12 +9,15 @@ app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 sessions={}
 failures=[]
 import base64, json
-from accounts import verify, protect
-users=json.loads(base64.b64decode(os.environ['ALBUM_USERS'])) if 'ALBUM_USERS' in os.environ else {'album':protect(os.environ['ALBUM_PASSWORD'])}
-upstream=httpx.AsyncClient(trust_env=False,timeout=90)
+from relay.accounts import verify
+from core.runtime import read
+
+from album.gallery import app as gallery_app
+from core.runtime import project
+from fastapi.responses import Response
 page="""<!DOCTYPE html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>拾光 · 登录</title><style>body{background:#f6f6ef;color:#163a34;font:16px system-ui;display:grid;place-items:center;min-height:90vh}form{background:white;padding:32px;border-radius:24px;width:min(300px,72vw)}input,button{border:1px solid #ccd9d3;border-radius:10px;padding:14px;width:100%;box-sizing:border-box;margin:8px 0 18px;font:inherit}button{color:white;background:#116857}small{color:#687874}</style>
-<form method=post action=/login><small>AN5W3R / 私人相册</small><h1>拾光</h1>用户名<input name=user required>密码<input type=password name=password required><button>登录</button><small>HTTP 测试入口，请勿使用常用密码。</small></form>"""
+<title>AN5W3R NetDisk · 登录</title><style>body{background:#f6f6ef;color:#163a34;font:16px system-ui;display:grid;place-items:center;min-height:90vh}form{background:white;padding:32px;border-radius:24px;width:min(300px,72vw)}input,button{border:1px solid #ccd9d3;border-radius:10px;padding:14px;width:100%;box-sizing:border-box;margin:8px 0 18px;font:inherit}button{color:white;background:#116857}small{color:#687874}</style>
+<form method=post action=/login><small>私人相册</small><h1>AN5W3R NetDisk</h1>用户名<input name=user required>密码<input type=password name=password required><button>登录</button><small>HTTP 测试入口，请勿使用常用密码。</small></form>"""
 headers={'Cache-Control':'private, no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'}
 
 @app.post('/login')
@@ -26,9 +29,10 @@ async def login(request:Request):
     if not 0<int(request.headers.get('content-length') or 0)<4096:
         return Response(status_code=400)
     form=parse_qs((await request.body()).decode(errors='replace'))
+    users=read('users',{})
     if not verify(users,form.get('user',[''])[0],form.get('password',[''])[0]):
         failures.append(now)
-        return HTMLResponse(page.replace('<h1>拾光','<h1>账号或密码错误'),401,headers=headers)
+        return HTMLResponse(page.replace('<h1>AN5W3R NetDisk','<h1>账号或密码错误'),401,headers=headers)
     for token in list(sessions):
         if sessions[token][0]<=now:
             sessions.pop(token)
@@ -64,13 +68,21 @@ async def gallery(path:str,request:Request):
     forwarded={key:request.headers[key] for key in ('range','if-range') if key in request.headers}
     forwarded['X-Album-Grants']=json.dumps(grants,separators=(',',':'))
     query=dict(request.query_params)
-    req=upstream.build_request(request.method,'http://127.0.0.1:18766/'+path,params=query,headers=forwarded)
-    try:
-        result=await upstream.send(req,stream=True)
-    except httpx.HTTPError:
-        return Response('相册暂时离线',503)
-    if path in ('share','share/') and request.method=='GET':
-        body=(await result.aread()).decode().replace('<header><strong>','<header><a href="/logout">退出</a><strong>',1)
-        return HTMLResponse(body,result.status_code,headers=headers)
-    output={key:value for key,value in result.headers.items() if key in ('content-type','content-length','content-disposition','content-range','accept-ranges','content-security-policy','x-content-type-options')}
-    return StreamingResponse(result.aiter_raw(),result.status_code,headers={**output,**headers},background=BackgroundTask(result.aclose))
+    if path in ('share','share/'):
+        body=(project/'album/index.html').read_text(encoding='utf8')
+        return HTMLResponse(body.replace('<header><strong>','<header><a href="/logout">退出</a><strong>',1),headers=headers)
+    async def protected(scope,receive,send):
+        scope=dict(scope,headers=[(name.lower().encode(),value.encode()) for name,value in forwarded.items()])
+        async def secure(message):
+            if message['type']=='http.response.start':
+                message['headers'] += [(name.lower().encode(),value.encode()) for name,value in headers.items()]
+            await send(message)
+        await gallery_app(scope,receive,secure)
+    return Delegated(protected)
+
+class Delegated(Response):
+    def __init__(self,handler):
+        super().__init__()
+        self.handler=handler
+    async def __call__(self,scope,receive,send):
+        await self.handler(scope,receive,send)

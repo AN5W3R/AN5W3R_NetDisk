@@ -3,7 +3,9 @@ from pathlib import Path
 from urllib.parse import quote
 from contextlib import asynccontextmanager, closing
 import httpx, pylnk3, pillow_heif
-from rawview import formats, source_image, metadata
+from core.runtime import home as state, cfg, binary, mount, roots as load_roots
+import socket
+from album.rawview import formats, source_image, metadata
 from PIL import Image, ImageOps
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -13,7 +15,7 @@ from starlette.requests import Request
 pillow_heif.register_heif_opener()
 warnings.simplefilter('error', Image.DecompressionBombWarning)
 base = Path(__file__).parent.resolve()
-state = Path(os.getenv('GALLERY_STATE','/var/lib/an5w3r-share'))
+
 cache = state/'cache'
 cache.mkdir(parents=True, exist_ok=True)
 slots = threading.Semaphore(2)
@@ -23,17 +25,26 @@ inline = '.jpg .jpeg .png .gif .webp .mp4 .webm .mp3 .pdf .txt'.split()
 def key(value):
     return hashlib.sha256(str(value).encode()).hexdigest()[:32]
 
-def mount(value):
-    path = value.replace('\\','/')
-    if len(path)<3 or path[1:3]!=':/' or not path[0].isalpha():
-        raise ValueError()
-    result = Path('/mnt',path[0].lower(),path[3:])
-    if '..' in result.parts or not result.is_relative_to('/mnt/'+path[0].lower()):
-        raise ValueError()
-    return result
-
-roots = {mount(value):18767+index if index else 18765 for index,value in enumerate(json.loads((base/'shares.json').read_text()))}
+roots = load_roots()
 workers = {}
+paused = False
+relay = None
+refresh = threading.Event()
+mutex = threading.Lock()
+
+def stop_workers():
+    for proc in workers.values():
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+    workers.clear()
+
+def launch(root):
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1',0))
+        port=listener.getsockname()[1]
+    roots[root]=port
+    workers[root]=subprocess.Popen([binary('dufs'),'-b','127.0.0.1','-p',str(port),str(root)])
 def allowed(path):
     return any(path.is_relative_to(root) for root in roots) and path.resolve(strict=True)==path
 
@@ -75,7 +86,7 @@ def scan():
             if not root.is_dir() or not allowed(root):
                 continue
             if root not in workers or workers[root].poll()!=None:
-                workers[root]=subprocess.Popen([base/'dufs','-b','127.0.0.1','-p',str(port),str(root)])
+                launch(root)
             stack=[root]
             while stack:
                 folder=stack.pop()
@@ -88,12 +99,17 @@ def scan():
                     with os.scandir(folder) as files:
                         for item in files:
                             path=Path(item.path)
-                            if item.name.startswith('.') or item.is_symlink() or path in roots:
+                            if item.name.startswith('.') or path in roots:
                                 continue
                             try:
                                 ext=path.suffix.lower()
                                 target=None
-                                if item.is_dir(follow_symlinks=False):
+                                if item.is_symlink() or getattr(path,'is_junction',lambda:False)():
+                                    target=path.resolve(strict=True)
+                                    if not target.is_dir() or not allowed(target) or path.is_relative_to(target):
+                                        continue
+                                    kind='link'
+                                elif item.is_dir(follow_symlinks=False):
                                     if not allowed(path):
                                         continue
                                     stack.append(path)
@@ -118,19 +134,24 @@ def scan():
     total=0
     for file in sorted(cache.glob('*.webp'),key=lambda file:file.stat().st_mtime,reverse=True):
         total+=file.stat().st_size
-        if total>5*1024**3:
+        if total>cfg["cache_gb"]*1024**3:
             file.unlink(missing_ok=True)
 
 ready=False
 def loop():
-    global ready
+    global ready, relay
     while True:
         try:
-            scan()
-            ready=True
+            if cfg['public'] and (state/'frpc.toml').exists() and (relay is None or relay.poll()!=None):
+                relay=subprocess.Popen([binary('frpc'),'-c',state/'frpc.toml'])
+            with mutex:
+                if not paused:
+                    scan()
+                    ready=True
         except Exception:
             traceback.print_exc()
-        time.sleep(30)
+        refresh.wait(cfg['interval'])
+        refresh.clear()
 
 @asynccontextmanager
 async def lifespan(app):
@@ -139,8 +160,9 @@ async def lifespan(app):
     threading.Thread(target=loop,daemon=True).start()
     yield
     await client.aclose()
-    for proc in list(workers.values()):
-        proc.terminate()
+    if relay is not None:
+        relay.terminate()
+    stop_workers()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 
@@ -157,7 +179,7 @@ def policy(request):
     raw=request.headers.get('X-Album-Grants') if request else None
     grants=json.loads(raw) if raw else None
     if grants is None:
-        return lambda path: 2
+        return lambda path: 2 if any(Path(path).is_relative_to(root) for root in roots) else 0
     levels={mount(name):level for name,level in grants.items()}
     ordered=sorted(roots,key=lambda root:-len(root.parts))
     def access(path):
@@ -165,6 +187,8 @@ def policy(request):
     return access
 
 def lookup(item,access,minimum=1):
+    if paused:
+        raise HTTPException(503)
     with closing(db()) as conn:
         row=conn.execute('select * from entries where id=?',(item,)).fetchone()
     if row:
@@ -178,6 +202,8 @@ def lookup(item,access,minimum=1):
 
 @app.get('/share/api/list')
 def listing(parent:str='',q:str='',sort:str='name',kind:str='',offset:int=0,request:Request=None):
+    if paused:
+        raise HTTPException(503)
     access=policy(request)
     if parent:
         lookup(parent,access)
@@ -200,7 +226,7 @@ def listing(parent:str='',q:str='',sort:str='name',kind:str='',offset:int=0,requ
         conn.create_function('level',1,access)
         where+=" and level(path)>0 and (kind!='link' or exists(select 1 from entries dest where dest.id=entries.target and level(dest.path)>0))"
         total=conn.execute('select count(*) from entries where '+where,params).fetchone()[0]
-        rows=conn.execute("select id,name,kind,size,mtime/1000000 as time,target from entries where "+where+" order by kind in ('dir','link') desc,"+order+",id limit 60 offset ?",params+[max(offset,0)])
+        rows=conn.execute("select id,name,kind,size,mtime/1000000 as time,target from entries where "+where+" order by kind in ('dir','link') desc,"+order+",id limit ? offset ?",params+[cfg["page"],max(offset,0)])
         items=[dict(row) for row in rows]
         for item in items:
             item['download']=conn.execute('select level(path) from entries where id=?',(item['id'],)).fetchone()[0]==2
@@ -225,7 +251,7 @@ def image(item:str,request:Request):
     path,row=lookup(item,access)
     if row['kind']!='photo':
         raise HTTPException(404)
-    width=320 if '/thumb/' in request.url.path else 3840 if request.query_params.get('hd') and access(path)==2 else 1920
+    width=cfg['thumb'] if '/thumb/' in request.url.path else 3840 if request.query_params.get('hd') and access(path)==2 else cfg['preview']
     stat=path.stat()
     target=cache/(key((item,stat.st_mtime_ns,stat.st_size,width))+'.webp')
     with slots:
@@ -233,10 +259,10 @@ def image(item:str,request:Request):
             try:
                 with source_image(path,width) as source:
                     source.thumbnail((width,width))
-                    with tempfile.NamedTemporaryFile(dir=cache) as temp:
+                    with tempfile.TemporaryDirectory(dir=cache) as folder:
+                        temp=Path(folder)/'frame'
                         ImageOps.exif_transpose(source).save(temp,'WEBP',quality=84)
-                        temp.flush()
-                        os.link(temp.name,target)
+                        os.replace(temp,target)
             except FileExistsError:
                 pass
             except Exception:

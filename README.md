@@ -1,173 +1,57 @@
-# AN5W3R NewDisk · 拾光相册
+# AN5W3R NetDisk 2.0
 
-这是 Windows 热点 + WSL Ubuntu 相册的部署副本。当前电脑已部署，无需重新安装。修改 E 盘副本不会自动更新运行中的服务。归档不含照片、真实账号、隧道密钥、数据库、缓存或 Python 虚拟环境。
+一套 Python 源码，目标为 Windows x64、Linux x64 和 WSL2。现网 1.x 继续独立运行。开发和测试在单独的目录及端口完成。旧版 Apache、systemd、sudoers 配置与部署脚本仅作历史参考，请勿与 2.0 混装。
 
-## 功能与入口
+## 快速开始
 
-**纯局域网部署只需完成第 1～3 步。** 热点访客免登录，可浏览并下载全部共享目录的文件。公网部署完成后才使用账号、密码、用户管理和按目录授权，这些权限只对公网入口生效。
+推荐 Python 3.10–3.12 x64，需 pip、venv、首次联网。Ubuntu 先执行 `sudo apt install python3-venv`。Linux 下将下列 python 换成 python3。Windows 需完整 Python，并启用 pip。进入仓库根目录，运行：
 
-| 入口 | 功能 |
+```text
+python install.py --check
+python install.py --test
+python install.py
+python main.py
+```
+
+测试使用临时目录、临时虚拟环境和回环端口，覆盖 9000 项、预览、下载、只读访问和公网授权。不连接现网 FRP。默认安装只在本机 127.0.0.1:8080 提供 /share 和 /admin。现网并行测试建议用 28080。启动前确认端口可用。运行时须保留源码。
+
+| 环境 | 示例 |
 |---|---|
-| http://192.168.137.1:8080/share | 热点免登录，浏览、搜索、下载原件 |
-| http://192.168.137.1:8080/admin | 完整部署后可在热点内免密码管理服务、目录和公网账号 |
-| Windows 桌面 AN5W3R 相册管理 | 本地管理目录、二维码和缓存，公网部署后可管理用户权限 |
-| http://云服务器IP:8080/share | 可选的独立登录入口，按用户授权 |
+| Windows | `python install.py --share "E:\share" --port 28080` |
+| Linux | `python3 install.py --share /data/photos --port 28080` |
+| WSL2 | `python3 install.py --share 'E:\share' --port 28080` |
 
-相册提供网格、列表、瀑布流、全屏滑动和原图下载。SQLite 每页查询 60 项，约每 30 秒重新扫描。预览缓存约 5 GiB。支持常用图片、浏览器可播放的视频、PDF 和 LibRaw 支持的 RAW，已在当前机器测试 D780、D7200 的 NEF。RAW 优先读取内嵌图，预览颜色与专业软件显影可能有差异。Windows 文件夹快捷方式仅允许跳转到已授权的本地目录。
+可重复指定 --share，多次传入形成新的目录清单。WSL 调用 wslpath，Linux 使用实际挂载路径。禁止根目录、重叠目录和与程序或状态目录重叠的路径。已保存的离线目录会保留。快捷方式、符号链接的目标需要位于共享范围内。
 
-**访问边界**　启用免密码管理后台后，所有热点访客均可管理目录和公网账号。只向可信设备提供热点密码。仅预览仍允许保存预览图。公网 HTTP 会明文传输密码、会话和照片，FRP 加密只覆盖隧道。仅建议在限制来源的测试环境使用，长期对外服务应先配置 HTTPS。不要将 Apache、管理页或后端端口直接开放到公网。
+## 网络与管理
 
-## 项目目录
+直接绑定指定网卡。例如 `python install.py --host 192.168.1.5 --allow 192.168.1.0/24 --port 8080`。热点对应 192.168.137.1 和 192.168.137.0/24。地址须实际存在于运行环境。WSL 若未镜像热点网卡，可使用本地监听和 Windows 端口转发。转发时来源可能变为回环地址，务必在 Windows 防火墙限制可信来源。2.0 不修改现网转发规则。
 
-| 源码目录 | 主要文件 | 部署位置 |
-|---|---|---|
-| album/ | gallery.py、rawview.py、index.html、manage.py、Dufs 0.47.0、Vue 3.5.13、依赖和安装脚本 | /opt/an5w3r-share |
-| admin/ | console.html、localadmin.py、受限管理助手、Apache 和 sudoers 配置 | /opt/an5-admin |
-| windows/ | manager.ps1、qr.png | %LOCALAPPDATA%\AN5Share |
-| relay/ | gateway.py、accounts.py、FRP 0.72.1、setup.py、云端 install.ps1 | 本地 /opt/an5-relay，云端 C:\Program Files\AN5Relay |
-| tests/ | bench.py 模拟 9000 项，verify.py 集成测试 | 仅测试环境使用 |
+管理器和相册在局域网免密码。允许访问的所有人能管理用户、修改共享路径、下载原件。仅在完全可信的网络启用，使用 --no-admin 可禁用控制台。不要映射 8080 到公网。Windows 桌面工具可运行 `powershell.exe -STA -File .\windows\manager.ps1 -Setup`。默认读取当前用户的设置，可传 -Server 指定地址，账号权限跳转本地 Web 管理。WSL 的 Windows 管理器需指定 -Server 及 Windows 可读的 -StateDir 才能显示对应二维码。
 
-运行时目录清单在 /opt/an5w3r-share/shares.json，索引和缩略图在 /var/lib/an5w3r-share/。Apache 配置在 /etc/apache2/conf-available/an5-*.conf，服务在 /etc/systemd/system/an5-*.service。原件留在 Windows 共享目录。当前默认 E:\share 对应 /mnt/e/share。归档只含默认目录示例。
+## 配置与功能
 
-## 新机部署
+默认数据存放于用户目录 .an5-netdisk，需迁移时通过 NETDISK_HOME 指定绝对路径。请使用独立私有目录，避免放进网盘或 Git。安装后生成 settings.json，修改需重启。settings.db 保存共享列表、账号和权限，gallery.db 保存索引，cache 保存派生预览，qr.png 为相册入口。
 
-### 1. 准备环境
+| 参数 | 默认值与用途 |
+|---|---|
+| host、port、allow | 回环地址、8080、可信网段列表 |
+| thumb、preview、page | 320、1920、60，每页按目录分页 |
+| cache_gb、interval | 缓存约 5 GiB，每轮扫描后等待 30 秒 |
+| admin、public、auto_start | 本地管理开，公网及自启关 |
+| gateway_port、tunnel_port、public_port | 本地认证 18888、FRP 控制 7000、云端相册 8080 |
 
-使用 x64 Windows、WSL2 Ubuntu 22.04、Python 3.10、Windows PowerShell 5.1。需要管理员权限和 Ubuntu sudo 权限。随附 x86-64 程序，首次安装仍需联网下载 apt 和 pip 依赖。桌面管理器使用发行版名 Ubuntu-22.04。用 PowerShell 检查或按需安装。
+相册支持网格、列表、瀑布流、滑动预览、EXIF、下载原件及断点续传。RAW 优先读取内嵌图，缺失时交给 rawpy。仅预览用户仍能截图。Windows Dufs 和可选 frpc 从 GitHub 下载并核对 SHA-256，Linux 使用仓库内已核验的 x64 程序。
 
-```powershell
-wsl --list --verbose
-wsl --install -d Ubuntu-22.04
-```
+## 可选公网
 
-已安装时跳过第二条。完成 Ubuntu 初始化，确认 /etc/wsl.conf 的 [boot] 下有 systemd=true。若修改过，请保存其他 WSL 工作后执行 wsl --shutdown 并重开 Ubuntu。创建 E:\share 或修改 album/shares.json。每个共享路径是一个 JSON 字符串，反斜杠写两次。避免重叠目录。
+先准备独立测试云端。现网端口和密钥不要直接复用。首次安装用 `python install.py --relay 192.0.2.1`，将示例换成云 IPv4。已有 FRP 服务可用 --token-file 指定本机私有令牌文件，双方端口必须一致。防止覆盖现网代理。设置与密钥须单独备份。
 
-### 2. 安装相册和 Apache
+安装生成含密钥的 AN5Relay.zip。新云端 Windows Server 解压后以管理员 PowerShell 运行 install.ps1。限制安全组 7000 仅允许家庭出口地址，8080 仅允许测试来源。启动本机 main.py 后在 /admin 添加用户名、6–128 位密码和每个目录的权限，默认隐藏。公网认证后才可浏览。管理接口不经公网转发。FRP 隧道之外的公网 HTTP 仍为明文，长期使用前配置 HTTPS。未启用公网时用户面板隐藏，无需账号或 FRP。
 
-以下命令在 Ubuntu 执行。先检查端口 80 未被其他网站占用。使用现有 Apache 时先备份配置。
+## 启动与卸载
 
-```bash
-cd /mnt/e/WorkSpace/AN5W3R_NewDisk
-sha256sum -c SHA256SUMS
-sudo apt-get update
-sudo apt-get install -y apache2 curl python3-venv libraw20 sudo
-sudo systemctl enable --now apache2
-(cd album && sudo bash deploy.sh)
-curl --noproxy '*' -fsS http://127.0.0.1/share/api/list
-```
-
-校验适用于未修改的副本。首次安装复制 shares.json，再次部署保留运行目录清单。Apache 代理 /share 到本机 18766，Dufs 使用回环 18765 及 18768 起的端口。Windows 本机先访问 http://127.0.0.1/share 确认可用。
-
-### 3. 配置路由器局域网或 Windows 热点
-
-手机和电脑连同一路由器即可，电脑可以接网线，无需开启热点。两种入口可单独配置，也可同时使用。无需重装相册或修改云端 FRP。
-
-| 入口 | Windows 监听地址示例 | 相册 | 管理后台（安装第 6 步后） |
-|---|---|---|---|
-| 路由器 | 192.168.1.5 | http://192.168.1.5:8080/share | http://192.168.1.5:8080/admin |
-| 移动热点 | 192.168.137.1 | http://192.168.137.1:8080/share | http://192.168.137.1:8080/admin |
-
-**两种入口均免登录。** 允许连接的设备能下载全部共享文件，启用后台后还能修改目录和公网账号。仅在可信网络使用。不要在路由器上设置公网端口映射，也不要监听 0.0.0.0。
-
-在管理员 PowerShell 中检查网卡和已有规则。使用热点时先开启热点。
-
-```powershell
-Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias,IPAddress,PrefixLength
-netsh interface portproxy show all
-Start-Service iphlpsvc
-```
-
-**可调参数**
-
-- `$listenIP` 填电脑对应网卡的 IPv4，不填路由器网关。建议在路由器 DHCP 设置里为电脑保留固定地址。
-- `$listenPort` 默认 8080，可改为空闲 TCP 端口。不同本地地址可复用同一端口。
-- `connectaddress=127.0.0.1` 和 `connectport=80` 对应本机 Apache。仅改外部访问端口时保留这两项。
-- 防火墙如需放行，限定本地地址、TCP 端口和可信来源。前缀长度为 24 时，上表示例对应 192.168.1.0/24 和 192.168.137.0/24。可进一步限定到指定设备 IP。
-
-仅在该地址与端口尚无转发规则时执行。双开时分别设置两次，已有的热点规则可保留。
-
-```powershell
-$listenIP = '192.168.1.5'
-$listenPort = 8080
-netsh interface portproxy add v4tov4 listenaddress=$listenIP listenport=$listenPort connectaddress=127.0.0.1 connectport=80
-netsh interface portproxy show all
-```
-
-用手机打开对应的相册地址验证。若电脑可访问而手机不行，检查防火墙、访客 Wi-Fi 和客户端隔离。桌面管理器的打开网页按钮及提示文字使用 `windows/manager.ps1` 中的固定地址，二维码为 `windows/qr.png`。切换默认入口后同步修改脚本、重新生成二维码并更新 `%LOCALAPPDATA%\AN5Share` 中的副本。
-
-**撤销或换地址**　将变量设为旧地址和旧端口，仅删除对应规则。需要换地址时再用新值执行添加命令。
-
-```powershell
-netsh interface portproxy delete v4tov4 listenaddress=$listenIP listenport=$listenPort
-```
-
-## 可选公网部署
-
-### 4. 安装公网登录和隧道组件
-
-以下步骤仅供需要公网访问的用户执行。将示例地址 `192.0.2.1` 换成云服务器实际 IPv4。先在 Ubuntu 初始化账号和隧道配置，暂不启动公网入口。
-
-```bash
-cd /mnt/e/WorkSpace/AN5W3R_NewDisk/relay
-sudo chmod +x frpc frps
-sudo python3 setup.py 192.0.2.1
-sudo python3 /opt/an5-relay/accounts.py migrate
-sudo systemctl daemon-reload
-```
-
-### 5. 安装云端代理
-
-1. 将 /opt/an5-relay/AN5Relay.zip 安全复制到 Windows Server 2025 桌面。包中含隧道密钥，禁止放入共享目录。可在 Ubuntu 中执行下列命令复制到本地 Windows 桌面。
-```bash
-sudo cp /opt/an5-relay/AN5Relay.zip "$(wslpath "$(powershell.exe -NoProfile -Command '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')")/"
-```
-
-2. 云端确认 7000 和 8080 端口空闲。腾讯云安全组 TCP 7000 限家庭出口 IP，TCP 8080 限测试设备出口 IP。云端管理员 PowerShell 执行以下命令。
-
-```powershell
-Expand-Archive "$HOME\Desktop\AN5Relay.zip" -DestinationPath "$HOME\Desktop\AN5Relay"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Desktop\AN5Relay\install.ps1"
-```
-
-### 6. 安装本地管理工具
-
-当前 Web 后台读取服务状态时会调用 `relay/accounts.py`，请先完成第 4 步。管理工具留在本地，云服务器只转发相册登录入口。
-
-```bash
-cd /mnt/e/WorkSpace/AN5W3R_NewDisk/admin
-sudo bash install.sh
-```
-
-后台通过 Apache 的 /admin 访问，服务仅监听 127.0.0.1:18891。安装脚本创建 an5admin 和专用 sudo 规则。Windows PowerShell 执行以下步骤。
-
-```powershell
-$dest = Join-Path $env:LOCALAPPDATA AN5Share
-New-Item -ItemType Directory -Force -Path $dest
-Copy-Item E:\WorkSpace\AN5W3R_NewDisk\windows\* $dest
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$dest\manager.ps1" -Setup
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$dest\manager.ps1" -Test
-```
-
-桌面快捷方式打开管理器，启动文件夹快捷方式保持 Ubuntu 运行。二维码预设为 192.168.137.1:8080/share，地址变化后需重新生成。
-
-### 7. 启用并验证公网入口
-
-云端安装脚本注册 AN5Relay 计划任务及防火墙规则。先保持云端 8080 入站关闭，在 Ubuntu 执行以下命令。
-
-```bash
-sudo systemctl enable --now an5-gate an5-tunnel
-sudo journalctl -u an5-tunnel -n 15 --no-pager
-```
-
-### 8. 配置公网账号与目录权限
-
-公网服务启动后，打开桌面管理器或热点内的 `/admin`，选中默认用户 `album`，设置 6～128 位独立密码。按共享目录选择「隐藏」「仅预览图片」或「预览和下载」。新增用户默认隐藏全部目录。保存后公网用户需重新登录，热点仍免登录且可下载全部共享内容。
-
-确认授权后再向测试设备放行云端 8080。公网链路为云端 8080 → FRP → 本地登录服务 18888 → 相册 18766。验证未登录的 /share/api/list 返回 401，/admin 返回 404。不要把隧道直接指向 Apache。
-
-## 维护与迁移
-
-- 服务状态可用 systemctl status an5-share an5-admin an5-gate an5-tunnel 检查。运行 sudo apache2ctl configtest 检查代理配置。
-- 更新照片后等待扫描并刷新。tests/verify.py 会写入临时测试照片并重启服务，仅在独立测试环境运行。tests/bench.py 以临时硬链接测试分页，不代表真实磁盘速度。
-- 换机前另行加密备份原片、运行中的 shares.json、/opt/an5-relay/account 和 token。保留权限并在新机生成 FRP 配置前恢复。索引、缓存和虚拟环境可重建。
-- 停止公网可执行 sudo systemctl disable --now an5-tunnel an5-gate，并关闭云端入站规则和计划任务。彻底停用时还需停用 an5-admin 和 Apache 的 an5-admin 配置。album/uninstall.sh 仅卸载相册核心，删除索引和缓存，保留 Windows 原片。
+- 默认前台运行。停止当前实例后加 --auto-start 安装后台服务。Windows 用管理员 PowerShell，服务名 AN5NetDisk，LocalService 需要对程序和 Python 有读取执行权限、对专用状态目录有写权限、对原片有读取权限。请使用所有用户可访问的 Python，避免授权访问整个个人目录。
+- Linux 使用 systemd 用户服务 an5-netdisk 和 loginctl enable-linger。WSL 需启用 systemd 和 Windows 互操作，登录后由启动项保持 WSL 运行。不要以 root 运行安装器。
+- 停止前台程序后执行 `python uninstall.py`，自动启动版使用原安装身份。保留照片、配置、账号、索引及密钥。云端服务、网络规则、手动创建的桌面快捷方式单独管理。
+- 回滚时停止新版，保留现有服务及 Git 标签 pre-refactor。旧版用户与配置不会自动导入，请重新指定路径并配置账号。当前验证环境为 WSL2，Windows 原生和独立 Linux 的系统服务、重启及真实局域网仍需实机验收。

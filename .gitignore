@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+.an5-netdisk/
+*.db*
+*.toml
+AN5Relay.zip

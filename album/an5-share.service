@@ -1,5 +1,5 @@
 [Unit]
-Description=AN5W3R photo gallery
+Description=AN5W3R NetDisk
 After=local-fs.target
 [Service]
 DynamicUser=yes

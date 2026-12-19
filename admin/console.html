@@ -1,5 +1,5 @@
 <!DOCTYPE html><html lang="zh"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>拾光 · 本地管理</title>
+<title>AN5W3R NetDisk · 本地管理</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;background:#eff3ef;color:#173d36;font:16px system-ui;max-width:940px;padding:20px}
 header,nav,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between;margin:18px 0}
@@ -13,11 +13,11 @@ input,select{width:100%;margin:7px 0 13px}button{cursor:pointer;font-size:14px}
 #states{margin:0 0 16px;font-size:14px;line-height:2}.columns{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
 .columns div{min-width:0}
 </style>
-<header><div><small>AN5W3R / 本地管理</small><h1>拾光相册</h1></div><nav id="toolbar"><button id="refresh">刷新</button></nav></header>
+<header><div><small>本地管理</small><h1>AN5W3R NetDisk</h1></div><nav id="toolbar"><button id="refresh">刷新</button></nav></header>
 <p role="status" id="message"></p>
 <main id="dashboard">
 <section><h2>服务状态</h2><div id="states"></div><nav id="actions"></nav></section>
-<div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="Windows 路径，例如 E:\share" required><button>添加目录</button></form></section></div>
+<div class="columns"><div><section><h2>共享目录</h2><p>热点访客可浏览并下载所有共享内容。移除目录不会删除文件。</p><div id="folders"></div><form id="append"><input id="folder" placeholder="绝对路径，例如 E:\share 或 /data/photos" required><button>添加目录</button></form></section></div>
 <section><h2>公网用户</h2><select id="users"></select><form id="editor">
 <label>用户名<input id="username" required maxlength=40 autocomplete=off></label>
 <label>新密码<input id="pw" type="password" minlength=6 maxlength=128 placeholder="编辑时留空保留密码" autocomplete="new-password"></label>
@@ -53,11 +53,12 @@ function edit(){
  }
 }
 function render(){
+ el('editor').parentElement.hidden=!data.public
  el('states').textContent=data.states.map((state,index)=>['网页','相册','公网认证','隧道'][index]+(state==='active'?' · 运行中':' · 未运行')).join('　')
  el('folders').replaceChildren()
  for(const previous of data.folders){
  const row=line('folders',previous)
- node('button','更换',row).onclick=()=>{const folder=prompt('输入新的 Windows 文件夹路径',previous);if(folder&&folder!==previous)run('replace',{previous,folder})}
+ node('button','更换',row).onclick=()=>{const folder=prompt('输入新的 文件夹绝对路径',previous);if(folder&&folder!==previous)run('replace',{previous,folder})}
  node('button','移除',row).onclick=()=>run('remove',{previous})
  }
  el('users').replaceChildren()

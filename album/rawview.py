@@ -1,4 +1,4 @@
-import ctypes as ct
+import rawpy, io
 import os
 import tempfile
 from contextlib import contextmanager
@@ -30,27 +30,21 @@ def source_image(path, width):
         with Image.open(path) as image:
             yield image
         return
-    lib = ct.CDLL('libraw_r.so.20')
-    lib.libraw_init.restype = ct.c_void_p
-    handle = ct.c_void_p(lib.libraw_init(0))
-    if not handle:
-        raise MemoryError()
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            output = os.fsencode(Path(folder)/'frame')
-            if lib.libraw_open_file(handle, os.fsencode(path)):
-                raise ValueError('Unsupported RAW')
-            if not lib.libraw_unpack_thumb(handle) and not lib.libraw_dcraw_thumb_writer(handle, output):
-                with Image.open(output) as image:
-                    if max(image.size) >= min(width, 1280):
-                        orientation, _ = metadata(path)
-                        if orientation != 1 and image.width >= image.height:
-                            image.getexif()[274] = orientation
-                        yield image
-                        return
-            if lib.libraw_unpack(handle) or lib.libraw_dcraw_process(handle) or lib.libraw_dcraw_ppm_tiff_writer(handle,output):
-                raise ValueError('RAW decode failed')
-            with Image.open(output) as image:
+    with rawpy.imread(str(path)) as raw:
+        try:
+            thumb=raw.extract_thumb()
+            image=(Image.open(io.BytesIO(thumb.data)) if thumb.format==rawpy.ThumbFormat.JPEG
+                   else Image.fromarray(thumb.data))
+        except (rawpy.LibRawNoThumbnailError,rawpy.LibRawUnsupportedThumbnailError,OSError):
+            image=None
+        if image is not None and max(image.size)>=min(width,1280):
+            with image:
+                orientation,_=metadata(path)
+                if orientation!=1 and image.width>=image.height:
+                    image.getexif()[274]=orientation
                 yield image
-    finally:
-        lib.libraw_close(handle)
+        else:
+            if image is not None:
+                image.close()
+            with Image.fromarray(raw.postprocess(use_camera_wb=True,half_size=width<=1920)) as decoded:
+                yield decoded

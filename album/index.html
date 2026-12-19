@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>拾光 · AN5W3R</title>
+<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AN5W3R NetDisk</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px system-ui;background:light-dark(#f7f7f2,#161b20);color:light-dark(#192c2b,#eff4f1);color-scheme:light dark}main{max-width:1380px;margin:auto;padding:18px}
 button,input,select,a{font:inherit;color:inherit;text-decoration:none;background:#84999320;border:0;border-radius:12px;padding:10px;cursor:pointer;min-width:0}
@@ -7,7 +7,7 @@ button:hover,a:hover{background:#56bca644}header,nav,section{display:flex;align-
 aside{position:fixed;inset:0;background:#101316;color:white;display:flex;flex-direction:column;z-index:2;padding:12px;overflow:hidden}aside header{flex-wrap:nowrap}aside header,aside section{z-index:3;background:#101316}aside section{justify-content:center;margin:10px 0}aside img{width:100%;height:100%;object-fit:contain;touch-action:none}footer{text-align:center;padding:44px 0} [v-cloak]{display:none}
 </style>
 <main id="app" v-cloak>
-<header><strong><b>◩</b> 拾光　<small>AN5W3R / 只读</small></strong><button @click="theme">{{themes[shade]}}</button></header>
+<header><strong><b>◩</b> AN5W3R NetDisk　<small>只读</small></strong><button @click="theme">{{themes[shade]}}</button></header>
 <nav><button @click="go(0)">我的共享</button><button v-for="(part,index) in trail" @click="go(index+1)">› {{part.name}}</button><button v-if="!trail.length" @click="kind='recent';reset()">最近添加</button></nav>
 <section><input type=search v-model="query" @input="search" placeholder="搜索文件名"><select v-model="kind" @change="reset"><option value="">全部</option><option value="photo">图片</option><option value="file">其他文件</option><option v-if="!trail.length" value="recent">最近图片</option></select><select v-model="sort" @change="reset"><option value="name">名称</option><option value="time">最新</option><option value="size">大小</option></select></section>
 <section><small>{{total}} 项</small><span style="flex:1"></span><select v-model="layout" @change="measure"><option value="grid">网格</option><option value="wall">瀑布流</option><option value="list">列表</option></select><button @click="scale=scale===115?170:scale===170?245:115;measure()">缩放</button><button @click="reset">刷新</button></section>
